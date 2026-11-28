@@ -66,8 +66,12 @@ public class FakeHu {
     private Context ctx;
     private long videoBytes = 0;
     private int videoFrames = 0;
-    private Socket cmd, video, touch, media;
+    private Socket cmd, video, touch, media, tts;
     private long mediaBytes;
+    /** 导航播报（TTS 通道 9241）统计：8.37 起真正读这条通道，之前只连不读所以导航没声 */
+    private long ttsBytes;
+    private int ttsPackets;
+    private volatile boolean readingTts;
     /** 音频模式：0=PCM 走 Media 通道（我们用 AudioTrack 在本机放）；1=CarLife 自己留本机。 */
     /**
      * 0=通道模式（PCM 走 Media 通道，手机自己静音）
@@ -198,7 +202,7 @@ public class FakeHu {
             if (cmd == null) { log("× 7240 始终不监听，失败"); running = false; return; }
             log("√ 7240 已连上，继续连满 6 条");
             video = connectQuiet(P_VIDEO);
-            media = connectQuiet(P_MEDIA); connectQuiet(P_TTS);
+            media = connectQuiet(P_MEDIA); tts = connectQuiet(P_TTS);
             touch = connectQuiet(P_TOUCH);
             connectQuiet(P_VR);
             // Data 9440 不计入 6 条，可选
@@ -219,6 +223,8 @@ public class FakeHu {
             // Video 读线程
             if (video != null) new Thread(new Runnable() { @Override public void run() { videoRead(); } }, "fakehu-video").start();
             if (media != null) new Thread(new Runnable() { @Override public void run() { mediaRead(); } }, "fakehu-media").start();
+            // 8.37：TTS(9241) 也读起来。以前这条 socket 只连不读，导航播报全丢在这里
+            if (tts != null) new Thread(new Runnable() { @Override public void run() { ttsRead(); } }, "fakehu-tts").start();
 
             // 3) 2 秒后请求视频编码初始化
             Thread.sleep(2000);
@@ -440,6 +446,7 @@ public class FakeHu {
                     log("… Media 通道 20 秒汇总：包 " + n + " 个 / " + mediaBytes
                             + " 字节，本机 AudioTrack 播放包 " + audioPackets
                             + "，音频峰值/丢弃包=" + MediaAudio.peakAndReset()
+                            + "，导航TTS " + ttsPackets + " 包/" + ttsBytes + "B"
                             + (n == 0 ? "（0 包属正常：AUDIO_MODE=" + AUDIO_MODE + "，PCM 不经这条通道）" : ""));
                     lastMediaLog = System.currentTimeMillis();
                 }
@@ -458,6 +465,41 @@ public class FakeHu {
                 handleAudio(type, pl);
             }
         } catch (Throwable t) { log("Media 读结束: " + t); }
+    }
+
+    /**
+     * 导航播报通道（9241）。CarLife 把 TTS/导航播报单独发在这条 socket 上，帧格式与 Media 一致：
+     * 12 字节头 {len(4 BE) + 4 保留 + type(4 BE)} + 载荷。以前只 connect 不 read，包全堆在 socket 缓冲区里
+     * （几十 KB 后对端写阻塞），所以导航一直是哑的；音乐走 9240 反而正常。
+     */
+    private void ttsRead() {
+        try {
+            InputStream in = new BufferedInputStream(tts.getInputStream(), 65536);
+            byte[] head = new byte[12];
+            int n = 0;
+            log("TTS 通道(9241) 已连上，开始等导航播报");
+            while (running) {
+                if (!readFully(in, head, 12)) break;
+                int len = ((head[0] & 0xff) << 24) | ((head[1] & 0xff) << 16)
+                        | ((head[2] & 0xff) << 8) | (head[3] & 0xff);
+                int type = ((head[8] & 0xff) << 24) | ((head[9] & 0xff) << 16)
+                        | ((head[10] & 0xff) << 8) | (head[11] & 0xff);
+                if (len <= 0 || len > 1024 * 1024) {
+                    log("× TTS 头异常 len=" + len + " type=" + type + " 头 " + hex(head, 12) + "（这行发我，我按真实格式改）");
+                    break;
+                }
+                byte[] pl = new byte[len];
+                if (!readFully(in, pl, len)) break;
+                ttsBytes += len;
+                n++;
+                if (n <= 3) log("← TTS type=" + type + " len=" + len + " 头 " + hex(pl, 24));
+                int before = audioPackets;
+                readingTts = true;
+                try { handleAudio(type, pl); } finally { readingTts = false; }
+                if (audioPackets > before) ttsPackets++;
+                else if (n <= 3) log("· TTS 包 type=" + type + " 未识别（不是 196609/196610~196616），先丢；把日志发我加映射");
+            }
+        } catch (Throwable t) { log("TTS 读结束: " + t); }
     }
 
     /** 196609=参数包{CarlifeMusicInit}，196610=音频数据包{12B 包头+PCM} */
