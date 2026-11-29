@@ -2478,6 +2478,9 @@ public class MainActivity extends Activity implements Net.Log {
     /** 8.39：更新清单统一放 GitHub（dist/carbit-version.json），NAS 站点只做兜底。 */
     private static final String GH_MANIFEST =
             "https://raw.githubusercontent.com/7rzjnd7wr5-ops/carbit-probe/main/dist/carbit-version.json";
+    /** GitHub 加速镜像（大陆直连 raw 常超时，再兜一层） */
+    private static final String GH_MIRROR =
+            "https://gh-proxy.com/https://raw.githubusercontent.com/7rzjnd7rw5-ops/carbit-probe/main/dist/carbit-version.json";
 
     private static final String DEF_TOKEN = "YOUR_TOKEN_HERE";
 
@@ -2498,10 +2501,10 @@ public class MainActivity extends Activity implements Net.Log {
         };
     }
 
-    /** 8.39：更新源顺序——GitHub 清单 → 内网 NAS → 外网 NAS。 */
+    /** 8.40：先 NAS（家里最快、最稳），再 GitHub raw 与 gh-proxy 镜像兜底。 */
     private String[] updateSources() {
         String[] cfg = nasCfg();
-        return new String[]{GH_MANIFEST, trimSlash(cfg[1]), trimSlash(cfg[0])};
+        return new String[]{trimSlash(cfg[1]), trimSlash(cfg[0]), GH_MANIFEST, GH_MIRROR};
     }
 
     /** 8.38 过渡版：停止后若有本地 json 配置，本轮日志自动推一次（只推一次）。 */
@@ -2594,7 +2597,16 @@ public class MainActivity extends Activity implements Net.Log {
                 Updater.Log ulog = new Updater.Log() {
                     @Override public void line(String s) { MainActivity.this.line("  " + s); }
                 };
-                final Updater.Info info = Updater.check(srcs, ulog);
+                // 8.40：逐个源问，谁先报出比本机新的版本就用谁；都没新版本就沿用第一个成功的结果
+                Updater.Info found = null, firstOk = null;
+                for (String one : srcs) {
+                    if (one == null || one.isEmpty()) continue;
+                    Updater.Info r = Updater.check(new String[]{one}, ulog);
+                    if (r == null) continue;
+                    if (firstOk == null) firstOk = r;
+                    if (r.versionCode > cur) { found = r; break; }
+                }
+                final Updater.Info info = found != null ? found : firstOk;
                 if (info == null) {
                     finishUpdate("检查失败：GitHub 和 NAS 都没连上（连着仪表网络时属正常，换流量再试）");
                     return;

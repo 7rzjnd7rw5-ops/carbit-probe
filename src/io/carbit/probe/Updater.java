@@ -89,8 +89,8 @@ public final class Updater {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(url).openConnection();
-            c.setConnectTimeout(8000);
-            c.setReadTimeout(10000);
+            c.setConnectTimeout(5000);
+            c.setReadTimeout(6000);
             c.setRequestProperty("Cache-Control", "no-cache");
             int code = c.getResponseCode();
             if (code != 200) {
