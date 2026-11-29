@@ -67,6 +67,25 @@ public final class LogPush {
     }
 
     private static Cfg load(Context ctx) {
+        // 8.43：targetSdk 33 下 App 没有存储权限，读 /sdcard/Download 会被拒（Silently），
+        // 所以先读自己有权限的私有目录；/sdcard 那几条只当兼容老设备兜底。
+        try {
+            File ext = ctx.getExternalFilesDir(null);
+            if (ext != null) {
+                File f = new File(ext, "logpush.json");
+                if (f.isFile() && f.length() > 0) {
+                    Cfg c = parse(f, "外部私有目录 " + f.getAbsolutePath());
+                    if (c != null) return c;
+                }
+            }
+        } catch (Throwable ignored) { }
+        try {
+            File f = new File(ctx.getFilesDir(), "logpush.json");
+            if (f.isFile()) {
+                Cfg c = parse(f, "应用内部 " + f.getAbsolutePath());
+                if (c != null) return c;
+            }
+        } catch (Throwable ignored) { }
         try {
             String[] paths = new String[]{
                     "/sdcard/Download/CarbitProbe/logpush.json",
@@ -79,18 +98,6 @@ public final class LogPush {
                     if (c != null) return c;
                 }
             }
-            try {
-                File ext = ctx.getExternalFilesDir(null);
-                if (ext != null) {
-                    File f = new File(ext, "logpush.json");
-                    if (f.isFile()) {
-                        Cfg c = parse(f, f.getAbsolutePath());
-                        if (c != null) return c;
-                    }
-                }
-            } catch (Throwable ignored) { }
-            File f = new File(ctx.getFilesDir(), "logpush.json");
-            if (f.isFile()) return parse(f, f.getAbsolutePath());
         } catch (Throwable ignored) { }
         return null;
     }
