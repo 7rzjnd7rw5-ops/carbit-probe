@@ -204,6 +204,13 @@ public final class Rig {
      * 满了就整段丢掉，等下一个关键帧重新开始，并在日志里记一次。
      */
     private static void enqueue(byte[] p, boolean key) {
+        // 8.38：仪表还没来拉帧之前（重连后要等 12~19 秒它才连入），CarWith 照样 10fps 往里灌，
+        // 队列 90 格几秒就满，接着就是每轮记 400+ 帧"滑出"。这段空窗只留最新一个关键帧。
+        if (rvSent == 0 && rvPulls == 0) {
+            rvQ.clear();
+            if (key) rvQ.offer(p);
+            return;
+        }
         if (rvGaps > 0) {                 // 正在等关键帧：非关键帧一律丢
             if (!key) { rvDropped++; return; }
             rvGaps = 0;
@@ -494,6 +501,20 @@ public final class Rig {
         return "仪表取流中：" + framesPushed + " 帧";
     }
 
+    /** 距上一次仪表来要帧过了多少毫秒；从没拉过返回 -1。 */
+    public static long msSincePull() {
+        long t = rvLastPullMs;
+        return t == 0 ? -1 : System.currentTimeMillis() - t;
+    }
+
+    /** 8.36：仪表"静默撒手"判定——已经推过帧，但超过 ms 毫秒没收到任何 0x0072。 */
+    public static boolean pullSilent(long ms) {
+        if (rvSent <= 0) return false;
+        long t = rvLastPullMs;
+        if (t == 0) return false;
+        return System.currentTimeMillis() - t >= ms;
+    }
+
     public void start(final android.content.Context ctx, final String dashIp, String identity, Net.Log lg) {
         if (running) { lg.line("投屏已在跑：" + statusText()); return; }
         running = true;
@@ -501,7 +522,7 @@ public final class Rig {
         appCtx = ctx;
         frames.clear();
         framesPushed = 0; bytesPushed = 0; streaming = false;
-        rvSent = 0; rvBytes = 0; rvCarCount = 0; rvCarUsed = 0;
+        rvSent = 0; rvBytes = 0; rvCarCount = 0; rvCarUsed = 0; rvLastPullMs = 0;
         rvDropped = 0; rvKey = 0; rvGaps = 0; rvQ.clear();
         rvLastKeyMs = System.currentTimeMillis(); rvStaticRun = 0;
         cfgW = 0; cfgH = 0; cfgFps = 0;

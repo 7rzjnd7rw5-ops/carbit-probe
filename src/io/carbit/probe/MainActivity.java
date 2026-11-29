@@ -102,6 +102,11 @@ public class MainActivity extends Activity implements Net.Log {
             vn = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception e) { }
         line("极享 · 车机投屏  v" + vn + " — 手机画面投到摩托仪表，音频留在本机");
+        try {
+            LogPush.Cfg pc = LogPush.get(this);
+            if (pc != null && pc.enabled) line("· 推日志：已读到本地配置 " + pc.describe());
+            else line("· 推日志：没有 logpush.json，本轮不自动推（不影响投屏）");
+        } catch (Throwable ignored) { }
         line(TouchBridgeService.ready() ? "· 触摸注入：无障碍已就绪（能点输入法键盘）"
                 : ("· 触摸注入：无障碍没开 —— " + accessibilityState()));
 
@@ -1374,6 +1379,17 @@ public class MainActivity extends Activity implements Net.Log {
     /** 一键上车：先起假车机取流，2.5 秒后再把端口和推流开起来。 */
     private void doStartAll() {
         if (!requireWifi("开始投屏")) return;
+        // 8.38：实测每次重连都会连开两遍（相隔约 1 秒），第二遍把刚建好的 10920/10921 与 PXC 会话
+        // 再拆一次，仪表那边会话编号一路涨到第 2/3 次。这里做 1.5 秒内的重复启动拦截。
+        long now = System.currentTimeMillis();
+        if (wasStreaming && now - lastStartAt >= 0 && now - lastStartAt < 1500) {
+            line("· 忽略重复的「开始投屏」请求（距上次 " + (now - lastStartAt) + "ms，投屏已在跑）");
+            return;
+        }
+        lastStartAt = now;
+        // 8.36：手动开投屏就当重置「静默重连」计数；自动重连那次不算，免得死循环重试
+        if (!autoReboot) { silentFixes = 0; silentGaveUp = false; }
+        autoPushDone = false;
         bootAutoDone = true;   // 一旦开始（手动或自检命中），启动轮询就收手
         // 联动：还没和仪表组网，就先直连，连上后自动接着开流（一个动作走到底）
         if (!p2pReady && foundHost == null) {
@@ -1434,12 +1450,20 @@ public class MainActivity extends Activity implements Net.Log {
         directThenStart = false;
         permResume = 0;
         setRun("● 已全部停止", C_IDLE);
+        // 8.38：用户自己按的停止（不是看门狗重连），且有本地 json 配置，就把本轮日志自动推上去
+        if (!autoReboot && !silentRebooting) maybeAutoPush();
     }
 
 
     private long lastTouchLogAt;
     private long lastImeMissAt;
     private boolean wasStreaming;
+    private boolean silentRebooting;   // 8.36：正在因「仪表静默」整段重连，防止看门狗重入
+    private boolean silentGaveUp;
+    private int silentFixes;
+    private boolean autoReboot;        // 8.36：这次 doStartAll 是看门狗发起的
+    private long lastStartAt;          // 8.38：上次真正开投屏的时刻，用于拦住重复启动
+    private boolean autoPushDone;      // 8.38：本轮已自动推过日志
     private BroadcastReceiver screenRx;
 
     private final BroadcastReceiver axRx = new BroadcastReceiver() {
@@ -1714,6 +1738,28 @@ public class MainActivity extends Activity implements Net.Log {
                 } else if (Rig.starved()) {
                     line("· 画面卡死（锁屏后 CarWith 不再发关键帧），自动重连一次");
                     doStartAll();
+                } else if (Rig.pullSilent(5000) && !silentRebooting) {
+                    // 8.36：仪表静默撒手——它既不要帧也不要心跳，但 TCP 还挂着，光等是等不回来的。
+                    if (silentFixes >= 3) {
+                        if (!silentGaveUp) {
+                            silentGaveUp = true;
+                            line("· ⚠ 仪表已连续 3 次静默停拉，不再自动重连了——"
+                                    + "先排查是不是仪表那边自己退出了投屏，或 Wi-Fi 被蓝牙掐了");
+                        }
+                    } else {
+                        silentFixes++;
+                        silentRebooting = true;
+                        long gap = Rig.msSincePull();
+                        line("");
+                        line("· ⚠ 仪表静默 " + (gap / 1000) + " 秒没来要帧（也没心跳，TCP 未断）→ 判定它撒手，"
+                                + "全量重连第 " + silentFixes + " 次");
+                        doStopAll();
+                        ui.postDelayed(new Runnable() { @Override public void run() {
+                            silentRebooting = false;
+                            autoReboot = true;
+                            try { doStartAll(); } finally { autoReboot = false; }
+                        } }, 1500);
+                    }
                 }
             }
         } catch (Throwable ignored) { }
@@ -2433,12 +2479,33 @@ public class MainActivity extends Activity implements Net.Log {
 
     // 返回 [外网地址, 内网地址, token]
     private String[] nasCfg() {
+        // 8.38：优先读本地 json（logpush.json），没有再退回 SharedPreferences 里手填的
+        LogPush.Cfg c = LogPush.get(this);
+        if (c != null && c.enabled) {
+            String u = c.url.isEmpty() ? c.lan : c.url;
+            String l = c.lan.isEmpty() ? c.url : c.lan;
+            return new String[]{u, l, c.token};
+        }
         android.content.SharedPreferences sp = getSharedPreferences(NAS_PREF, MODE_PRIVATE);
         return new String[]{
                 sp.getString("url", DEF_URL),
                 sp.getString("lan", DEF_URL_LAN),
                 sp.getString("token", DEF_TOKEN)
         };
+    }
+
+    /** 8.38 过渡版：停止后若有本地 json 配置，本轮日志自动推一次（只推一次）。 */
+    private void maybeAutoPush() {
+        try {
+            LogPush.Cfg c = LogPush.get(this);
+            if (c == null || !c.enabled) return;
+            if (autoPushDone) return;
+            autoPushDone = true;
+            line("· 读到本地推日志配置 → 2 秒后自动推送本轮日志");
+            ui.postDelayed(new Runnable() { @Override public void run() {
+                try { uploadLogToNas(); } catch (Throwable t) { line("自动推日志失败：" + t); }
+            } }, 2000);
+        } catch (Throwable ignored) { }
     }
 
     private void nasSettings() {
