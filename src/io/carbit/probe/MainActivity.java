@@ -2504,7 +2504,12 @@ public class MainActivity extends Activity implements Net.Log {
     /** 8.40：先 NAS（家里最快、最稳），再 GitHub raw 与 gh-proxy 镜像兜底。 */
     private String[] updateSources() {
         String[] cfg = nasCfg();
-        return new String[]{trimSlash(cfg[1]), trimSlash(cfg[0]), GH_MANIFEST, GH_MIRROR};
+        return new String[]{trimSlash(cfg[1]), trimSlash(cfg[0]), bust(GH_MANIFEST), bust(GH_MIRROR)};
+    }
+
+    /** 8.41：GitHub CDN 与镜像都会缓存清单，加时间戳强制回源，否则会拿到上一版。 */
+    private static String bust(String url) {
+        return url + (url.contains("?") ? "&" : "?") + "t=" + System.currentTimeMillis();
     }
 
     /** 8.38 过渡版：停止后若有本地 json 配置，本轮日志自动推一次（只推一次）。 */
