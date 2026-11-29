@@ -2599,8 +2599,12 @@ public class MainActivity extends Activity implements Net.Log {
         line("=== 检查更新（本机 versionCode " + cur + "）===");
         new Thread(new Runnable() {
             @Override public void run() {
+                final StringBuilder trace = new StringBuilder();
                 Updater.Log ulog = new Updater.Log() {
-                    @Override public void line(String s) { MainActivity.this.line("  " + s); }
+                    @Override public void line(String s) {
+                        MainActivity.this.line("  " + s);
+                        trace.append(s).append("\n");
+                    }
                 };
                 // 8.40：逐个源问，谁先报出比本机新的版本就用谁；都没新版本就沿用第一个成功的结果
                 Updater.Info found = null, firstOk = null;
@@ -2613,7 +2617,9 @@ public class MainActivity extends Activity implements Net.Log {
                 }
                 final Updater.Info info = found != null ? found : firstOk;
                 if (info == null) {
-                    finishUpdate("检查失败：GitHub 和 NAS 都没连上（连着仪表网络时属正常，换流量再试）");
+                    finishUpdate("检查失败：更新源全都没连上");
+                    final String detail = trace.toString();
+                    ui.post(new Runnable() { @Override public void run() { showUpdateFailDialog(detail); } });
                     return;
                 }
                 if (info.versionCode <= cur) {
@@ -2640,6 +2646,42 @@ public class MainActivity extends Activity implements Net.Log {
                 });
             }
         }, "update-check").start();
+    }
+
+    /**
+     * 8.42：所有更新源都拉取失败时，别让人自己瞎猜——把这段检查日志一键复制出来，
+     * 丢给豆包（工作模式），由豆包判断是网络问题、清单问题还是包的问题，并代为拉取/发布。
+     */
+    private void showUpdateFailDialog(final String detail) {
+        if (isFinishing()) return;
+        final String text = "极享更新检查失败 · 本机 v" + vn + "（versionCode "
+                + Updater.installedVersionCode(this) + "）\n时间 " + new java.text.SimpleDateFormat(
+                "yyyy-MM-dd HH:mm:ss", java.util.Locale.CHINA).format(new java.util.Date())
+                + "\n\n===== 检查过程 =====\n" + detail
+                + "\n（把以上内容整段发给豆包，说一句「极享更新拉取失败，帮我看看/帮我拉最新包」）";
+        try {
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle("更新源都没连上")
+                    .setMessage("NAS、GitHub、镜像四个源都没有回应——可能正连着仪表热点，或外网被限制。\n\n"
+                            + "点「复制检查日志」，然后把内容发给豆包，在「工作模式」里说：\n"
+                            + "「极享更新拉取失败，帮我看看是哪一步，顺便帮我拉最新包」。\n\n"
+                            + "我这边能直接读日志、查清单、必要时重发一版，比你自己排查快。")
+                    .setPositiveButton("复制检查日志", new android.content.DialogInterface.OnClickListener() {
+                        @Override public void onClick(android.content.DialogInterface d, int w) {
+                            try {
+                                android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                                        getSystemService(Context.CLIPBOARD_SERVICE);
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("极享更新日志", text));
+                                Toast.makeText(MainActivity.this, "已复制，粘给豆包就行", Toast.LENGTH_LONG).show();
+                                line("· 已把本次检查日志复制到剪贴板");
+                            } catch (Throwable t) {
+                                Toast.makeText(MainActivity.this, "复制失败：" + t, Toast.LENGTH_LONG).show();
+                            }
+                        }
+                    })
+                    .setNegativeButton("知道了", null)
+                    .show();
+        } catch (Throwable ignored) { }
     }
 
     /** 收尾：至少让转圈动画走满 1.2 秒，然后恢复到原图标并给一个明确结果。 */
