@@ -39,6 +39,10 @@ public final class Updater {
         public long size;
         public String sha256;
         public String url;
+        /** 清单所在目录，下载相对 url 时以它为根 */
+        public String root;
+        /** 这次命中的清单地址（日志用） */
+        public String manifest;
     }
 
     /** 安装包落在这里，由 ApkProvider 通过 content:// 授权给系统安装器。 */
@@ -54,16 +58,29 @@ public final class Updater {
      *
      * @return 成功返回 Info，全部失败返回 null
      */
-    public static Info check(String[] bases, Log log) {
-        for (String base : bases) {
-            if (base == null || base.isEmpty()) continue;
-            String root = base;
+    public static Info check(String[] sources, Log log) {
+        for (String src : sources) {
+            if (src == null || src.isEmpty()) continue;
+            String manifest;
+            if (src.toLowerCase().endsWith(".json")) {
+                manifest = src;                       // 直接给了清单地址
+            } else {
+                String root = src;                    // 给的是目录/基址：去掉最后一段
+                if (root.endsWith("/")) root = root.substring(0, root.length() - 1);
+                int slash = root.lastIndexOf('/');
+                if (slash > 7) root = root.substring(0, slash);
+                manifest = root + "/carbit-version.json";
+            }
+            String root = manifest;
             int slash = root.lastIndexOf('/');
             if (slash > 7) root = root.substring(0, slash);
-            String url = root + "/carbit-version.json";
-            if (log != null) log.line("查询 " + url);
-            Info info = fetch(url, log);
-            if (info != null && info.versionCode > 0) return info;
+            if (log != null) log.line("查询 " + manifest);
+            Info info = fetch(manifest, log);
+            if (info != null && info.versionCode > 0) {
+                info.root = root;
+                info.manifest = manifest;
+                return info;
+            }
         }
         return null;
     }
@@ -107,11 +124,19 @@ public final class Updater {
     /** 下载到 apkFile(ctx)，校验 sha256；成功返回文件，失败返回 null。 */
     public static File download(Context ctx, String baseUrl, Info info, Log log, Progress cb) {
         String url = info.url;
+        if (url == null || url.isEmpty()) url = "CarbitProbe.apk";
         if (!url.startsWith("http")) {
-            String root = baseUrl;
-            int slash = root.lastIndexOf('/');
-            if (slash > 7) root = root.substring(0, slash);
-            url = root + (url.startsWith("/") ? url : "/" + url);
+            String root = info.root;
+            if (root == null || root.isEmpty()) {
+                root = baseUrl;
+                if (root != null && root.endsWith("/")) root = root.substring(0, root.length() - 1);
+                if (root != null) {
+                    int slash = root.lastIndexOf('/');
+                    if (slash > 7) root = root.substring(0, slash);
+                }
+            }
+            String tail = url.startsWith("/") ? url.substring(1) : url;
+            url = (root == null ? "" : root + "/") + tail;
         }
         if (log != null) log.line("下载 " + url);
         File dest = apkFile(ctx);

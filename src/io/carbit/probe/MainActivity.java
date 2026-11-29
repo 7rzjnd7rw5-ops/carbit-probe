@@ -2475,6 +2475,10 @@ public class MainActivity extends Activity implements Net.Log {
     private static final String NAS_PREF = "nas_cfg";
     private static final String DEF_URL = "http://YOUR-NAS-HOST:8088/carbit";
     private static final String DEF_URL_LAN = "http://192.168.1.10:8088/carbit";
+    /** 8.39：更新清单统一放 GitHub（dist/carbit-version.json），NAS 站点只做兜底。 */
+    private static final String GH_MANIFEST =
+            "https://raw.githubusercontent.com/7rzjnd7wr5-ops/carbit-probe/main/dist/carbit-version.json";
+
     private static final String DEF_TOKEN = "YOUR_TOKEN_HERE";
 
     // 返回 [外网地址, 内网地址, token]
@@ -2492,6 +2496,12 @@ public class MainActivity extends Activity implements Net.Log {
                 sp.getString("lan", DEF_URL_LAN),
                 sp.getString("token", DEF_TOKEN)
         };
+    }
+
+    /** 8.39：更新源顺序——GitHub 清单 → 内网 NAS → 外网 NAS。 */
+    private String[] updateSources() {
+        String[] cfg = nasCfg();
+        return new String[]{GH_MANIFEST, trimSlash(cfg[1]), trimSlash(cfg[0])};
     }
 
     /** 8.38 过渡版：停止后若有本地 json 配置，本轮日志自动推一次（只推一次）。 */
@@ -2575,6 +2585,7 @@ public class MainActivity extends Activity implements Net.Log {
         updateStartedAt = System.currentTimeMillis();
         if (updateBtn != null) { updateBtn.setBusy(true, "检查中"); updateBtn.ping(); }
         final String[] cfg = nasCfg();
+        final String[] srcs = updateSources();
         final int cur = Updater.installedVersionCode(this);
         line("");
         line("=== 检查更新（本机 versionCode " + cur + "）===");
@@ -2583,10 +2594,9 @@ public class MainActivity extends Activity implements Net.Log {
                 Updater.Log ulog = new Updater.Log() {
                     @Override public void line(String s) { MainActivity.this.line("  " + s); }
                 };
-                final Updater.Info info = Updater.check(
-                        new String[]{trimSlash(cfg[0]), trimSlash(cfg[1])}, ulog);
+                final Updater.Info info = Updater.check(srcs, ulog);
                 if (info == null) {
-                    finishUpdate("检查失败：没连上 NAS（连着仪表网络时属正常，换流量再试）");
+                    finishUpdate("检查失败：GitHub 和 NAS 都没连上（连着仪表网络时属正常，换流量再试）");
                     return;
                 }
                 if (info.versionCode <= cur) {
