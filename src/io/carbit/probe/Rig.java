@@ -77,6 +77,8 @@ public final class Rig {
     private static final ArrayBlockingQueue<byte[]> rvQ = new ArrayBlockingQueue<byte[]>(90);   // 8.55：回到 8.42 的 90 格
     /** 队列峰值：仪表拉得比 CarWith 出得慢时，这个数就是"凭空多出来的延迟帧数" */
     private static volatile int rvQPeak = 0;
+    /** 8.56：缓冲深度可调（15/30/60/90）。只影响"能扛多长的顿挫"，越深越稳、延迟越大。 */
+    public static volatile int rvDepth = 15;
     /** 最近一个完整关键帧：仪表拉取时队列恰好空掉，就把这个 IDR 再发一次，避免"什么都不发→仪表停在 logo" */
     private static volatile byte[] rvLastKey;
     /** 预编好的黑场关键帧：仪表一问就回它，保证 10920 会话不被判超时 */
@@ -257,7 +259,7 @@ public final class Rig {
         // 8.50：仪表已经撒手（1.5 秒没来要帧）之后 CarWith 还在灌，这时候丢的帧跟"推不推得动"无关，
         // 单独记账，不再污染"推得跟不上"这个指标。
         boolean idleDrop = (rvLastPullMs == 0 || System.currentTimeMillis() - rvLastPullMs > 1500);
-        if (!rvQ.offer(p)) {
+        if (rvQ.size() >= rvDepth || !rvQ.offer(p)) {
             // 8.46：队列满时只丢 P 帧，绝不丢关键帧（I/SPS）。
             // 以前是"按最旧滑出"，把 IDR 一起扔掉 —— 仪表解码器一断参考链就停在最后一帧，
             // 表现为每 80 秒左右"仪表静默 5 秒 → 全量重连"（11-30 13:29/13:31/13:32/13:34 四轮）。
@@ -281,7 +283,7 @@ public final class Rig {
                 byte[] oldest = rvQ.poll();
                 if (oldest != null) { if (idleDrop) rvDroppedIdle++; else { rvDropped++; rvKeyDropped++; } }
             }
-            if (!rvQ.offer(p)) { if (idleDrop) rvDroppedIdle++; else rvDropped++; }
+            if (rvQ.size() >= rvDepth || !rvQ.offer(p)) { if (idleDrop) rvDroppedIdle++; else rvDropped++; }
             if (rvDropped > 0 && (rvDropped == 1 || rvDropped % 300 == 0)) {
                 Net.Log lg = slog;
                 if (lg != null) lg.line("   × 推得跟不上：按最旧 P 帧滑出（保护关键帧，累计丢 " + rvDropped
@@ -376,15 +378,15 @@ public final class Rig {
         // 回帧率就再没上过 27（最近两轮都是 26~27，源 29）——每空一次队列就把仪表晾 100ms，它自己的
         // 请求循环被我们越拖越慢，最后干脆不拉了。
         // 现在只保留"队列真堆到 90 格（约 3 秒）才修剪"这一条，作为兜底。
-        if (rvQ.size() > 90) {
+        if (rvQ.size() > rvDepth) {
             java.util.Iterator<byte[]> it = rvQ.iterator();
-            while (rvQ.size() > 85 && it.hasNext()) {
+            while (rvQ.size() > Math.max(2, rvDepth - 5) && it.hasNext()) {
                 byte[] cand = it.next();
                 if (!isKeyFrame(cand)) { try { it.remove(); rvTrim++; } catch (Throwable ignored) { } }
             }
             if (rvTrim == 1 || rvTrim % 300 == 0) {
                 Net.Log lg = slog;
-                if (lg != null) lg.line("   [10920] 积压修剪：队列>90 帧，主动丢旧 P 帧收回到 85 帧（累计修 " + rvTrim + " 帧）");
+                if (lg != null) lg.line("   [10920] 积压修剪：队列>" + rvDepth + " 帧，主动丢旧 P 帧收回到 " + Math.max(2, rvDepth - 5) + " 帧（累计修 " + rvTrim + " 帧）");
             }
         }
         long waitStart = System.currentTimeMillis();
@@ -638,6 +640,8 @@ public final class Rig {
         rvSent = 0; rvBytes = 0; rvCarCount = 0; rvCarUsed = 0; rvLastPullMs = 0;
         rvStartAt = System.currentTimeMillis(); rvWaitMsSum = 0; rvWaitN = 0; rvFreshReplies = 0; rvPaceAt = 0; rvTrim = 0;
         rvDropped = 0; rvDroppedIdle = 0; rvKey = 0; rvGaps = 0; rvQ.clear();
+        lg.line("· 缓冲深度 " + rvDepth + " 帧（约 " + (rvDepth * 1000 / 30) + "ms），推流方式="
+                + (txMode ? "转码" : "透传"));
         rvLastHbMs = 0;
         rvLastKeyMs = System.currentTimeMillis(); rvStaticRun = 0;
         cfgW = 0; cfgH = 0; cfgFps = 0;

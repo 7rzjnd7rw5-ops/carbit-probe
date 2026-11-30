@@ -726,6 +726,31 @@ public class MainActivity extends Activity implements Net.Log {
         } });
         chipRow.addView(silentModeBtn, new LinearLayout.LayoutParams(0, dp(34), 1f));
 
+        // 8.56：缓冲深度——15 跟手 / 30 折中 / 60 / 90 最稳
+        try { bufDepth = getSharedPreferences("rig", MODE_PRIVATE).getInt("bufDepth", 15); } catch (Throwable ignored) { }
+        Rig.rvDepth = bufDepth;
+        bufDepthBtn = new Button(this);
+        bufDepthBtn.setAllCaps(false);
+        bufDepthBtn.setTextSize(11.5f);
+        bufDepthBtn.setPadding(0, 0, 0, 0);
+        bufDepthBtn.setMinHeight(0);
+        bufDepthBtn.setMinimumHeight(0);
+        bufDepthBtn.setBackground(roundBg(0xFF1B2430, 10, 0xFF2E3D4C));
+        refreshBufBtn();
+        bufDepthBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+            if (bufDepth == 15) bufDepth = 30;
+            else if (bufDepth == 30) bufDepth = 60;
+            else if (bufDepth == 60) bufDepth = 90;
+            else bufDepth = 15;
+            Rig.rvDepth = bufDepth;
+            try { getSharedPreferences("rig", MODE_PRIVATE).edit().putInt("bufDepth", bufDepth).apply(); } catch (Throwable ignored) { }
+            refreshBufBtn();
+            line("· 缓冲深度 → " + bufDepth + " 帧（约 " + (bufDepth * 1000 / 30) + "ms 延迟）——下一次「开始投屏」生效");
+        } });
+        LinearLayout.LayoutParams bdLp = new LinearLayout.LayoutParams(0, dp(34), 1f);
+        bdLp.leftMargin = dp(5);
+        chipRow.addView(bufDepthBtn, bdLp);
+
         // 8.53：推流方式切换——透传 / 转码（就是 CarWithin 那种全程解码重编）
         try { txStreamMode = getSharedPreferences("rig", MODE_PRIVATE).getBoolean("txMode", false); } catch (Throwable ignored) { }
         Rig.txMode = txStreamMode;
@@ -1507,6 +1532,8 @@ public class MainActivity extends Activity implements Net.Log {
     private boolean silentObserving;   // 8.50：仪表停拉后先空等 15 秒观测，不急着重连
     private boolean silentHalfMode = true;   // 8.52：静默恢复方式——true=半重连(只卸仪表侧会话) / false=全量重连
     private Button silentModeBtn;
+    private int bufDepth = 15;               // 8.56：缓冲深度 15/30/60/90
+    private Button bufDepthBtn;
     private boolean txStreamMode = false;    // 8.53：推流方式——false=透传(CarWith 帧原样转发) / true=转码(解到 Surface 再重编)
     private Button txModeBtn;
     private long silentObserveAt;
@@ -1778,6 +1805,13 @@ public class MainActivity extends Activity implements Net.Log {
 
     private boolean rigAlive() {
         return rig != null && rig.isRunning() && !Rig.starved();
+    }
+
+    /** 8.56：把当前缓冲深度刷到按钮上 */
+    private void refreshBufBtn() {
+        if (bufDepthBtn == null) return;
+        bufDepthBtn.setText("缓冲：" + bufDepth + "帧（点切换）");
+        bufDepthBtn.setTextColor(bufDepth <= 15 ? 0xFF7FD1A0 : (bufDepth <= 30 ? 0xFFD9C441 : 0xFFD98A41));
     }
 
     /** 8.53：把当前推流方式刷到按钮上 */
