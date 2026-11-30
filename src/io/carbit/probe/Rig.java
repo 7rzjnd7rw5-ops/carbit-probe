@@ -84,6 +84,9 @@ public final class Rig {
     private static volatile long rvLastReplyMs;
     private static volatile long rvPulls;
     private static long rvRateAt;
+    /** 8.48：照官方 repeat-previous-frame-after=100000µs → 没新帧最多等 100ms 就重复上一帧（10fps 地板）。 */
+    static final long RV_REPEAT_AFTER_MS = 100L;
+    private static long rvWaitMsSum, rvWaitN, rvFreshReplies, rvPaceAt, rvStartAt;
     private static int rvDropped, rvKey, rvGaps, rvKeyDropped;   // 丢弃帧数 / 关键帧数 / 断流重同步次数 / 被丢掉的关键帧数
     private static long rvLastKeyMs, rvLastSize, rvStaticRun;
     private static volatile byte[] rvSpsPps;
@@ -334,10 +337,13 @@ public final class Rig {
     /** 车机要一帧：编一张画布推过去（4B 长度 + H264，官方 10920 数据口格式）。 */
     void serveRvFrame(java.io.OutputStream out) throws java.io.IOException {
         byte[] car = null;
-        // 8.47：仪表是"问一帧给一帧"，它拉得比 CarWith 出得快（15fps 源 / 28fps 拉），
-        // 20ms 空等会让近一半回复变成"重复上一帧"→ 仪表解码器被灌到停摆（14:20:40 那次 948 帧后静默，重复 400 次）。
-        // 改成等到新帧为止（最长 70ms ≈ 15fps 一帧的间隔），把回帧节奏压到跟真实出帧一致，重复帧几乎归零。
-        try { car = rvQ.poll(70, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Throwable ignored) { }
+        // 8.48：照官方包（net.easyconn.carman.HardCodec）的语义做——
+        // 官方 MediaFormat 里是 frame-rate=36 + repeat-previous-frame-after=100000µs，
+        // 也就是"有帧就发，没帧最多等 100ms（=10fps 地板）再重复上一帧"。
+        // 我们拿不到 CarWith 的编码器参数，就在回帧这一层复刻同样的节奏：等新帧最多 100ms。
+        long waitStart = System.currentTimeMillis();
+        try { car = rvQ.poll(RV_REPEAT_AFTER_MS, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Throwable ignored) { }
+        rvWaitMsSum += System.currentTimeMillis() - waitStart; rvWaitN++;
         // 仪表几乎是"问一帧给一帧"的节奏，和 CarWith 的 30fps 打平，队列经常一瞬间是空的。
         // 先短等 20ms 让新帧进来，能明显减少"重复上一帧"的比例（重复帧多了仪表解码器容易停摆）。
         boolean resend = false;
@@ -354,6 +360,17 @@ public final class Rig {
             if (log != null) log.line("   [10920] 仪表拉帧 " + rvPulls + " 次 / 已推 " + rvSent
                     + " 帧（CarWith " + rvCarCount + " 帧 / 队列 " + rvQ.size() + "）");
             rvRateAt = now2;
+        }
+        // 8.48 节奏体检：每 5 秒打一行，直接看"源帧率 / 回帧率 / 重复占比 / 平均等待"。
+        if (rvPaceAt == 0) rvPaceAt = now2;
+        if (now2 - rvPaceAt >= 5000 && rvWaitN > 0) {
+            long dWait = rvWaitMsSum, dN = rvWaitN, dFresh = rvFreshReplies;
+            long dt = Math.max(1, now2 - rvPaceAt);
+            if (log != null) log.line("   [10920] ⇄ 节奏：源帧 " + (rvCarCount * 1000 / Math.max(1, now2 - rvStartAt)) + "fps / 回帧 "
+                    + (rvSent * 1000 / Math.max(1, now2 - rvStartAt)) + "fps ｜ 近 5s 等新帧 "
+                    + (dWait / dN) + "ms 均值，等到 " + dFresh + " 次，重复 " + (dN - dFresh) + " 次 ｜ 10fps 地板="
+                    + RV_REPEAT_AFTER_MS + "ms");
+            rvWaitMsSum = 0; rvWaitN = 0; rvFreshReplies = 0; rvPaceAt = now2;
         }
         if (car == null && rvLastOut != null) {
             // 仪表对 0x0072 是"问一次必须给一帧"：空回它会停拉、2 秒后整会话重连（13:09 那次 89 帧后静默）。
@@ -382,7 +399,7 @@ public final class Rig {
             le32(hdr, 0, payload.length);
             out.write(hdr); out.write(payload); out.flush();
             rvLastOut = payload;
-            rvSent++; if (!resend) rvCarUsed++; rvBytes += payload.length;
+            rvSent++; if (!resend) { rvCarUsed++; rvFreshReplies++; } rvBytes += payload.length;
             rvLastReplyMs = nowMs;
             if (rvSent == 1 || rvSent % 200 == 0) {
                 log.line("   [10920] 已推 " + rvSent + " 帧（" + (resend ? "重发关键帧" : "原帧 " + rvCarUsed) + " / 本次 " + payload.length
@@ -544,6 +561,7 @@ public final class Rig {
         frames.clear();
         framesPushed = 0; bytesPushed = 0; streaming = false;
         rvSent = 0; rvBytes = 0; rvCarCount = 0; rvCarUsed = 0; rvLastPullMs = 0;
+        rvStartAt = System.currentTimeMillis(); rvWaitMsSum = 0; rvWaitN = 0; rvFreshReplies = 0; rvPaceAt = 0;
         rvDropped = 0; rvKey = 0; rvGaps = 0; rvQ.clear();
         rvLastKeyMs = System.currentTimeMillis(); rvStaticRun = 0;
         cfgW = 0; cfgH = 0; cfgFps = 0;
