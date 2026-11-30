@@ -334,7 +334,10 @@ public final class Rig {
     /** 车机要一帧：编一张画布推过去（4B 长度 + H264，官方 10920 数据口格式）。 */
     void serveRvFrame(java.io.OutputStream out) throws java.io.IOException {
         byte[] car = null;
-        try { car = rvQ.poll(20, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Throwable ignored) { }
+        // 8.47：仪表是"问一帧给一帧"，它拉得比 CarWith 出得快（15fps 源 / 28fps 拉），
+        // 20ms 空等会让近一半回复变成"重复上一帧"→ 仪表解码器被灌到停摆（14:20:40 那次 948 帧后静默，重复 400 次）。
+        // 改成等到新帧为止（最长 70ms ≈ 15fps 一帧的间隔），把回帧节奏压到跟真实出帧一致，重复帧几乎归零。
+        try { car = rvQ.poll(70, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Throwable ignored) { }
         // 仪表几乎是"问一帧给一帧"的节奏，和 CarWith 的 30fps 打平，队列经常一瞬间是空的。
         // 先短等 20ms 让新帧进来，能明显减少"重复上一帧"的比例（重复帧多了仪表解码器容易停摆）。
         boolean resend = false;
