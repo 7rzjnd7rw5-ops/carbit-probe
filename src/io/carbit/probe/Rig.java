@@ -748,7 +748,13 @@ public final class Rig {
                     byte[] body = new byte[total - 16];
                     if (body.length > 0 && !readFully(in, body, body.length)) break;
                     if (cmd == 0x70000000) continue;                       // 心跳
-                    if (cmd == 0x70000011) continue;                       // 探针应答
+                    if (cmd == 0x70000011) {                               // 探针应答
+                        if (ups <= 2 || ups % 10 == 0) {
+                            log.line("== 10930 探针应答 0x70000011："
+                                    + new String(body, java.nio.charset.StandardCharsets.UTF_8));
+                        }
+                        continue;
+                    }
                     if (cmd == 0x00030020) {                               // R2A_MIRROR_START：仪表要开投屏了
                         int w = body.length >= 4 ? le32(body, 0) : 0;
                         int ctl = body.length >= 8 ? le32(body, 4) : 0;
@@ -792,6 +798,8 @@ public final class Rig {
                 final Socket c = ss.accept();
                 c.setTcpNoDelay(true);
                 c.setKeepAlive(true);
+                // 8.60：1.2 秒读超时。否则仪表安静时这个线程死在 read 上，控制面心跳/前台状态发不出去。
+                try { c.setSoTimeout(1200); } catch (Throwable ignored) { }
                 pxcRvsSock = c;
                 rvsSocks.add(c);
                 log.line("★★ [PXC反连] 仪表连入 " + c.getInetAddress().getHostAddress()
@@ -1119,22 +1127,46 @@ public final class Rig {
             long lastStatus = 0;
             long t0 = lastBeat;
             boolean alive = false;
+            int kaBeat = 0, kaStat = 0;
             while (running && !c.isClosed()) {
                 // 只在拿到能力 JSON 之后才喂心跳；握手前多发一个字节都可能被对端当协议错直接掐
                 long now = System.currentTimeMillis();
-                if (alive && now - lastBeat > 4000) {
+                if (alive && now - lastBeat > 2500) {
                     byte[] beat = new byte[16];
                     le32(beat, 0, 0x70000000); le32(beat, 4, 16); le32(beat, 8, 0x70000000 ^ 16);
                     out.write(beat); out.flush();
                     lastBeat = now;
+                    if (++kaBeat % 20 == 0) {
+                        log.line("· 10922 保活：心跳 " + kaBeat + " 次 / 前台状态 " + kaStat
+                                + " 次（会话已 " + ((now - t0) / 1000) + " 秒）");
+                    }
                 }
                 // 镜像还活着就每 3 秒重报一次前台状态，车机状态机一般靠这个刷“投屏中”
                 if (p2cSession && alive && now - lastStatus > 3000) {
                     sendPxc(out, 0x00020020, APPSTATUS_JSON.getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     lastStatus = now;
+                    kaStat++;
                 }
                 byte[] hdr = h;
-                if (!readFully(in, hdr, 16)) break;
+                // 8.60：这里原来是阻塞读 —— 仪表握手完就不说话了，readFully 一直卡住，
+                // 上面的心跳/APPSTATUS 计时器根本没机会触发（日志里 0x20020 只在握手时出现一次就是这个原因）。
+                // 现在给 socket 加了 1.2 秒读超时：没数据就回到循环顶部喂心跳。
+                int got = 0;
+                boolean idle = false;
+                try {
+                    while (got < 16) {
+                        int r = in.read(hdr, got, 16 - got);
+                        if (r <= 0) { got = -1; break; }
+                        got += r;
+                    }
+                } catch (java.net.SocketTimeoutException te) {
+                    if (got == 0) idle = true;
+                    else if (!readFullyFrom(in, hdr, got, 16)) break;
+                } catch (java.io.IOException ioe) {
+                    break;
+                }
+                if (idle) continue;
+                if (got < 16) break;
                 int cmd = le32(hdr, 0);
                 int total = le32(hdr, 4);
                 int magic = le32(hdr, 8);
@@ -1537,6 +1569,16 @@ public final class Rig {
             if (body != null) out.write(body);
             out.flush();
         } catch (Throwable t) { log.line("× 回复 cmd=0x" + Integer.toHexString(cmd) + " 失败 " + t); }
+    }
+
+    /** 8.60：从已经读到第 got 字节的位置继续补满 n 字节（用于读超时后接着读半个头）。 */
+    private static boolean readFullyFrom(InputStream in, byte[] b, int got, int n) throws java.io.IOException {
+        while (got < n) {
+            int r = in.read(b, got, n - got);
+            if (r <= 0) return false;
+            got += r;
+        }
+        return true;
     }
 
     private static boolean readFully(InputStream in, byte[] b, int n) throws java.io.IOException {
