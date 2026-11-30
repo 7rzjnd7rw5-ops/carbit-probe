@@ -706,6 +706,50 @@ public class MainActivity extends Activity implements Net.Log {
             ((ViewGroup) pvOutChip.getParent()).removeView(pvOutChip);
         if (pvSpaceChip != null && pvSpaceChip.getParent() != null)
             ((ViewGroup) pvSpaceChip.getParent()).removeView(pvSpaceChip);
+        // 8.53：panel 早已不挂到界面上（见文件末尾那段注释），8.52 塞在 panel 里的切换按钮根本看不见。
+        // 所以挪到主屏这条空胶囊带里——就在预览框下面、日志上面，一抬手就能按。
+        try { silentHalfMode = getSharedPreferences("rig", MODE_PRIVATE).getBoolean("silentHalf", true); } catch (Throwable ignored) { }
+        silentModeBtn = new Button(this);
+        silentModeBtn.setAllCaps(false);
+        silentModeBtn.setTextSize(11.5f);
+        silentModeBtn.setPadding(0, 0, 0, 0);
+        silentModeBtn.setMinHeight(0);
+        silentModeBtn.setMinimumHeight(0);
+        silentModeBtn.setBackground(roundBg(0xFF1B2430, 10, 0xFF2E3D4C));
+        refreshSilentBtn();
+        silentModeBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+            silentHalfMode = !silentHalfMode;
+            try { getSharedPreferences("rig", MODE_PRIVATE).edit().putBoolean("silentHalf", silentHalfMode).apply(); } catch (Throwable ignored) { }
+            refreshSilentBtn();
+            line("· 静默恢复方式已切到「" + (silentHalfMode ? "半重连" : "全量重连") + "」"
+                    + (silentHalfMode ? "（只卸仪表侧会话，CarWith 取流不动）" : "（停掉取流整段重来）"));
+        } });
+        chipRow.addView(silentModeBtn, new LinearLayout.LayoutParams(0, dp(34), 1f));
+
+        // 8.53：推流方式切换——透传 / 转码（就是 CarWithin 那种全程解码重编）
+        try { txStreamMode = getSharedPreferences("rig", MODE_PRIVATE).getBoolean("txMode", false); } catch (Throwable ignored) { }
+        Rig.txMode = txStreamMode;
+        txModeBtn = new Button(this);
+        txModeBtn.setAllCaps(false);
+        txModeBtn.setTextSize(11.5f);
+        txModeBtn.setPadding(0, 0, 0, 0);
+        txModeBtn.setMinHeight(0);
+        txModeBtn.setMinimumHeight(0);
+        txModeBtn.setBackground(roundBg(0xFF1B2430, 10, 0xFF2E3D4C));
+        refreshTxBtn();
+        txModeBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+            txStreamMode = !txStreamMode;
+            Rig.txMode = txStreamMode;
+            try { getSharedPreferences("rig", MODE_PRIVATE).edit().putBoolean("txMode", txStreamMode).apply(); } catch (Throwable ignored) { }
+            refreshTxBtn();
+            line("· 推流方式已切到「" + (txStreamMode ? "转码" : "透传") + "」"
+                    + (txStreamMode ? "（解码进 Surface 再重编，GOP/帧率自己说了算）" : "（CarWith 帧原样转发）")
+                    + "——下一次「开始投屏」生效");
+        } });
+        LinearLayout.LayoutParams txLp = new LinearLayout.LayoutParams(0, dp(34), 1f);
+        txLp.leftMargin = dp(5);
+        chipRow.addView(txModeBtn, txLp);
+
         // 8.28：打字 / 试听 / 输出 / 坐标 / 触摸 五个胶囊全部删除，底部胶囊条不再放它们
         TextView[] chips = { };
         for (TextView c : chips) {
@@ -818,27 +862,6 @@ public class MainActivity extends Activity implements Net.Log {
         closeBtn.setMinimumHeight(0);
         panelHead.addView(closeBtn, new LinearLayout.LayoutParams(dp(56), dp(28)));
         panel.addView(panelHead);
-
-        // 8.52：静默恢复方式切换（半重连 / 全量重连），点了立刻生效并记住
-        try { silentHalfMode = getSharedPreferences("rig", MODE_PRIVATE).getBoolean("silentHalf", true); } catch (Throwable ignored) { }
-        silentModeBtn = new Button(this);
-        silentModeBtn.setAllCaps(false);
-        silentModeBtn.setTextSize(11);
-        silentModeBtn.setPadding(0, 0, 0, 0);
-        silentModeBtn.setMinHeight(0);
-        silentModeBtn.setMinimumHeight(0);
-        refreshSilentBtn();
-        silentModeBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
-            silentHalfMode = !silentHalfMode;
-            try { getSharedPreferences("rig", MODE_PRIVATE).edit().putBoolean("silentHalf", silentHalfMode).apply(); } catch (Throwable ignored) { }
-            refreshSilentBtn();
-            line("· 静默恢复方式已切到「" + (silentHalfMode ? "半重连" : "全量重连") + "」"
-                    + (silentHalfMode ? "（只卸仪表侧会话，CarWith 取流不动）" : "（停掉取流整段重来）"));
-        } });
-        LinearLayout.LayoutParams smLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
-        smLp.topMargin = dp(6);
-        panel.addView(silentModeBtn, smLp);
 
         statusView = new TextView(this);
         statusView.setTextColor(Color.parseColor("#9AA4B2"));
@@ -1484,6 +1507,8 @@ public class MainActivity extends Activity implements Net.Log {
     private boolean silentObserving;   // 8.50：仪表停拉后先空等 15 秒观测，不急着重连
     private boolean silentHalfMode = true;   // 8.52：静默恢复方式——true=半重连(只卸仪表侧会话) / false=全量重连
     private Button silentModeBtn;
+    private boolean txStreamMode = false;    // 8.53：推流方式——false=透传(CarWith 帧原样转发) / true=转码(解到 Surface 再重编)
+    private Button txModeBtn;
     private long silentObserveAt;
     private boolean silentGaveUp;
     private int silentFixes;
@@ -1753,6 +1778,13 @@ public class MainActivity extends Activity implements Net.Log {
 
     private boolean rigAlive() {
         return rig != null && rig.isRunning() && !Rig.starved();
+    }
+
+    /** 8.53：把当前推流方式刷到按钮上 */
+    private void refreshTxBtn() {
+        if (txModeBtn == null) return;
+        txModeBtn.setText("推流：" + (txStreamMode ? "转码（点切换）" : "透传（点切换）"));
+        txModeBtn.setTextColor(txStreamMode ? 0xFF7FB6E8 : 0xFF9AA4B2);
     }
 
     /** 8.52：把当前静默恢复方式刷到按钮上 */

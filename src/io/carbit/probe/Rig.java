@@ -154,6 +154,11 @@ public final class Rig {
         }
         rvCarFrame = p;
         rvCarMs = System.currentTimeMillis();
+        if (txMode) {
+            // 转码模式：源帧交给解码器，出来的新帧由 onTxFrame 回灌队列。
+            // feed 返回 false（通路没起来/中途炸了）就落回下面的透传，画面不会断。
+            if (Transcode.feed(p)) { beat(); return; }
+        }
         rvCarCount++;
         if (key) { rvKey++; rvLastKeyMs = rvCarMs; rvLastKey = p; rvLastKeyAt = rvCarMs; }
         enqueue(p, key);
@@ -195,6 +200,20 @@ public final class Rig {
         return 0;
     }
 
+    /** 8.53：推流模式。false=透传（CarWith 编好的帧原样转发，默认），true=转码（解到 Surface 再重编）。 */
+    public static volatile boolean txMode = false;
+    private static long rvTxFrames;
+
+    /** 转码通路出来的帧回灌到同一条待取队列，仪表那边完全感知不到模式差别。 */
+    static void onTxFrame(byte[] p, boolean key) {
+        if (p == null || p.length == 0) return;
+        rvTxFrames++;
+        rvCarCount++;
+        if (key) { rvKey++; rvLastKeyMs = System.currentTimeMillis(); }
+        enqueue(p, key);
+        beat();
+    }
+
     /** 关键帧（IDR/SPS）判定，只扫前 200 字节，够用且便宜。 */
     private static boolean isKeyFrame(byte[] p) {
         int n = Math.min(p.length, 300);
@@ -216,7 +235,7 @@ public final class Rig {
      * 队列管理：仪表拉得慢时，绝不能从 GOP 中间抽帧（P 帧引用断了就是花屏）。
      * 满了就整段丢掉，等下一个关键帧重新开始，并在日志里记一次。
      */
-    private static void enqueue(byte[] p, boolean key) {
+    static void enqueue(byte[] p, boolean key) {
         // 8.38：仪表还没来拉帧之前（重连后要等 12~19 秒它才连入），CarWith 照样 10fps 往里灌，
         // 队列 90 格几秒就满，接着就是每轮记 400+ 帧"滑出"。这段空窗只留最新一个关键帧。
         if (rvSent == 0 && rvPulls == 0) {
@@ -637,6 +656,13 @@ public final class Rig {
             new Thread(new Runnable() { @Override public void run() { acceptPxcLegacy(pp); } }, "rig-pxc" + pp).start();
         }
         new Thread(new Runnable() { @Override public void run() { statusLoop(); } }, "rig-status").start();
+
+        // 8.53：转码模式在这时候把编解码器拉起来，尺寸先用仪表要求的 1024x608
+        rvTxFrames = 0;
+        if (txMode) {
+            int w = cfgW > 0 ? cfgW : 1024, h = cfgH > 0 ? cfgH : 608;
+            if (!Transcode.start(w, h, rvBitrate > 0 ? rvBitrate : 4194304, lg)) txMode = false;
+        }
     }
 
     /**
@@ -1437,6 +1463,7 @@ public final class Rig {
     public void stop() {
         running = false;
         streaming = false;
+        try { Transcode.stop(); } catch (Throwable ignored) { }
         try { if (ctrlSock != null) ctrlSock.close(); } catch (Throwable t) { }
         try { if (dataSock != null) dataSock.close(); } catch (Throwable t) { }
         try { if (ctrlSs != null) ctrlSs.close(); } catch (Throwable t) { }
