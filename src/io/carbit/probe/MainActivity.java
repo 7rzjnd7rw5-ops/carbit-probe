@@ -121,7 +121,7 @@ public class MainActivity extends Activity implements Net.Log {
             }
         };
         ui.post(roundTick);
-        ui.postDelayed(new Runnable() { @Override public void run() { watchdogTick(); } }, 3000);
+        ui.postDelayed(new Runnable() { @Override public void run() { watchdogTick(); } }, 1500);
         // 启动自检：车通电后仪表往往会自己把 P2P 组建好，App 一开就查，有组就自动开投屏，不用点按钮
         ui.postDelayed(new Runnable() { @Override public void run() { bootPoll(); } }, 1500);
 
@@ -1853,7 +1853,7 @@ public class MainActivity extends Activity implements Net.Log {
                 } else if (Rig.starved()) {
                     line("· 画面卡死（锁屏后 CarWith 不再发关键帧），自动重连一次");
                     doStartAll();
-                } else if (Rig.pullSilent(5000) && !silentRebooting) {
+                } else if (Rig.pullSilent(2500) && !silentRebooting) {
                     // 8.36：仪表静默撒手——它既不要帧也不要心跳，但 TCP 还挂着，光等是等不回来的。
                     // 8.50：先开一个 15 秒观测窗口，什么都不做，只看它会不会自己回来。
                     // 这一步是为了区分"仪表 App 崩了/切走了"和"它在等我们某个东西"：
@@ -1885,16 +1885,23 @@ public class MainActivity extends Activity implements Net.Log {
                         line("");
                         line("· ⚠ 仪表停拉 " + (Rig.msSincePull() / 1000) + " 秒（心跳 "
                                 + (hb < 0 ? "从未收到" : "已停 " + (hb / 1000) + " 秒") + "，TCP 未断）"
-                                + "→ 先半重连再观测 15 秒");
+                                + "→ 先半重连再观测 6 秒");
+                        // 8.59：把两条通道"停下来的时刻"对齐看——同一毫秒内一起死，说明是仪表侧
+                        // 单个线程/进程僵住（它在读一条没写完的帧）；差几百毫秒，才可能是网络或我们这侧。
+                        if (hb >= 0) {
+                            long d = Rig.msSincePull() - hb;
+                            line("   通道对齐：拉帧停 " + Rig.msSincePull() + "ms / 心跳停 " + hb
+                                    + "ms / 差值 " + (d >= 0 ? "+" : "") + d + "ms");
+                        }
                         // 8.51：不等 15 秒空耗。先只卸仪表侧会话（10930/10922/10921/10920），
                         // CarWith 取流和编码器保持不动，让仪表看到一条全新的 10930 再握手。
                         try { if (rig != null) rig.rearmSession(); } catch (Throwable ignored) { }
                     } else {
                         long waited = (System.currentTimeMillis() - silentObserveAt) / 1000;
-                        if (!Rig.pullSilent(5000)) {
+                        if (!Rig.pullSilent(2500)) {
                             silentObserving = false;
                             line("· √ 仪表自己回来了（半重连后 " + waited + " 秒重新拉帧）——没重启取流，直接续上");
-                        } else if (waited >= 15) {
+                        } else if (waited >= 6) {
                             silentObserving = false;
                             if (silentFixes >= 3) {
                                 if (!silentGaveUp) {
@@ -1906,7 +1913,7 @@ public class MainActivity extends Activity implements Net.Log {
                                 silentFixes++;
                                 silentRebooting = true;
                                 long hb = Rig.msSinceHb();
-                                line("· ⚠ 半重连后观测满 15 秒，仪表仍不拉帧"
+                                line("· ⚠ 半重连后观测满 6 秒，仪表仍不拉帧"
                                         + (hb < 0 ? "（心跳从未收到）" : "（心跳已停 " + (hb / 1000) + " 秒）")
                                         + "→ 判定它真撒手，全量重连第 " + silentFixes + " 次");
                                 doStopAll();
@@ -1925,7 +1932,7 @@ public class MainActivity extends Activity implements Net.Log {
                 }
             }
         } catch (Throwable ignored) { }
-        ui.postDelayed(new Runnable() { @Override public void run() { watchdogTick(); } }, 3000);
+        ui.postDelayed(new Runnable() { @Override public void run() { watchdogTick(); } }, 1500);
     }
 
     private TextView pvModeBadge, pvTapChip, pvToneChipRef, pvOutChip;
