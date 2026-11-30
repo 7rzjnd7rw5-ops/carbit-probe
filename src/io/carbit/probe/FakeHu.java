@@ -45,6 +45,18 @@ public class FakeHu {
      * 之前要 30fps，必然丢帧 → P 帧引用断链 → 仪表花屏。这里直接对齐拉取速度，从源头不丢帧。
      */
     public static volatile int VIDEO_FPS = 10;
+    /**
+     * 8.45：仪表通过 RV_CONFIG_CAPTURE(0x0071) 报上来的实际画面尺寸。
+     * 默认就是 1024x608（无极 DS625X 一档）；换到别的仪表、别的分辨率时由 onDashSize 切过来，
+     * 否则固定 1024x608 在 25 款仪表上会有一半机型拉伸/裁边。
+     * 真正取值统一走 targetW / targetH，VIDEO_W / VIDEO_H 只当默认值和 SPS 兜底。
+     */
+    public static volatile int targetW = VIDEO_W, targetH = VIDEO_H;
+    /** 当前在跑的实例：尺寸变了要它重建编码器 */
+    private static volatile FakeHu current;
+    /** 尺寸容差：和默认值差 32px 以内算同一档，避免 1022x608 这种小抖动反复重启 */
+    private static final int SIZE_TOL = 32;
+
     /** 是否把 CarWith 的原始 H264 落盘（排查用，日常必须关，见 videoRead 里的说明） */
     public static final boolean DUMP_H264 = false;
     private static final int VIDEO_ENCODER_INIT = 98311;
@@ -103,7 +115,7 @@ public class FakeHu {
         new Thread(new Runnable() { @Override public void run() {
             try {
                 ByteArrayOutputStream q = new ByteArrayOutputStream();
-                q.write(pbInt(1, VIDEO_W)); q.write(pbInt(2, VIDEO_H)); q.write(pbInt(3, VIDEO_FPS));
+                q.write(pbInt(1, targetW)); q.write(pbInt(2, targetH)); q.write(pbInt(3, VIDEO_FPS));
                 sendCmd(VIDEO_ENCODER_INIT, q.toByteArray());
                 Thread.sleep(120);
                 sendCmd(VIDEO_ENCODER_START, new byte[0]);
@@ -164,6 +176,28 @@ public class FakeHu {
 
     private void log(String s) { if (sink != null) sink.log(s); }
 
+    /**
+     * 8.45：仪表自己报了 RV 尺寸（Rig 收到 0x0071 后调这里）。
+     * 规则：
+     *   1) 非法的宽高直接忽略；
+     *   2) 和默认 1024x608 差 32px 以内 → 当成同一块屏，不动（防止反复重启）；
+     *   3) 尺寸真的变了 → 记下新的 targetW/targetH，让在跑的实例重建编码器，
+     *      后面再发 VIDEO_ENCODER_INIT 就用新尺寸向 CarWith 要流。
+     */
+    public static void onDashSize(int w, int h) {
+        if (w <= 0 || h <= 0) return;
+        if (w < 320 || h < 240 || w > 4096 || h > 4096) return;
+        if (Math.abs(w - VIDEO_W) <= SIZE_TOL && Math.abs(h - VIDEO_H) <= SIZE_TOL) return;
+        if (targetW == w && targetH == h) return;
+        int ow = targetW, oh = targetH;
+        targetW = w; targetH = h;
+        FakeHu c = current;
+        if (c != null) {
+            c.log("· 仪表尺寸 " + ow + "x" + oh + " → " + w + "x" + h + "，重建编码器");
+            c.requestRestart();
+        }
+    }
+
     public void setPreview(H264Preview p) { preview = p; }
 
     /** 投屏开始后彻底停掉本地预览解码：release 掉 MediaCodec，而不是仅仅不喂帧。 */
@@ -186,7 +220,7 @@ public class FakeHu {
 
     public void start(final Context c, Sink s) {
         if (running) { log("假车机已在运行"); return; }
-        ctx = c; sink = s; running = true;
+        ctx = c; sink = s; current = this; running = true;
         MediaAudio.setSink(new MediaAudio.Sink() { @Override public void log(String x) { s.log(x); } });
         new Thread(new Runnable() { @Override public void run() { loop(); } }, "fakehu").start();
     }
@@ -230,9 +264,9 @@ public class FakeHu {
             Thread.sleep(2000);
             if (running) {
                 ByteArrayOutputStream q = new ByteArrayOutputStream();
-                q.write(pbInt(1, VIDEO_W)); q.write(pbInt(2, VIDEO_H)); q.write(pbInt(3, VIDEO_FPS));
+                q.write(pbInt(1, targetW)); q.write(pbInt(2, targetH)); q.write(pbInt(3, VIDEO_FPS));
                 sendCmd(VIDEO_ENCODER_INIT, q.toByteArray());
-                log("→ VIDEO_ENCODER_INIT " + VIDEO_W + "x" + VIDEO_H + "@" + VIDEO_FPS
+                log("→ VIDEO_ENCODER_INIT " + targetW + "x" + targetH + "@" + VIDEO_FPS
                         + "（按仪表要的尺寸向 CarWith 取流；实测 CarWith 仍按 30fps 出流，这一项它不一定听）");
             }
             Thread.sleep(1500);

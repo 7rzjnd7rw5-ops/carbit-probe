@@ -506,7 +506,7 @@ public class MainActivity extends Activity implements Net.Log {
                 touchSpace = (touchSpace + 1) % SPACE_NAMES.length;
                 pvSpaceChip.setText("坐标:" + SPACE_NAMES[touchSpace]);
                 line("· 触控坐标空间 → " + SPACE_NAMES[touchSpace]
-                        + "（屏幕 " + screenW() + "x" + screenH() + " / 画面 " + FakeHu.VIDEO_W + "x" + FakeHu.VIDEO_H + "）");
+                        + "（屏幕 " + screenW() + "x" + screenH() + " / 画面 " + FakeHu.targetW + "x" + FakeHu.targetH + "）");
             }
         });
         FrameLayout.LayoutParams spaceLp = new FrameLayout.LayoutParams(
@@ -566,12 +566,12 @@ public class MainActivity extends Activity implements Net.Log {
             @Override public boolean onTouch(View v, MotionEvent e) {
                 if (fakeHu == null || !fakeHu.isRunning()) return false;
                 int[] pt = FakeHu.mapToVideo(e.getX(), e.getY(),
-                        v.getWidth(), v.getHeight(), FakeHu.VIDEO_W, FakeHu.VIDEO_H);
+                        v.getWidth(), v.getHeight(), FakeHu.targetW, FakeHu.targetH);
                 // 无障碍已开启 → 走系统级注入（能打进系统输入法窗口，键盘字母才点得动）；
                 // 没开 → 退回老路（CarLife 触控通道，只能打进 CarWith 自己的窗口）。
                 if (TouchBridgeService.ready()) {
-                    float sx = pt[0] * screenW() / (float) FakeHu.VIDEO_W;
-                    float sy = pt[1] * screenH() / (float) FakeHu.VIDEO_H;
+                    float sx = pt[0] * screenW() / (float) FakeHu.targetW;
+                    float sy = pt[1] * screenH() / (float) FakeHu.targetH;
                     switch (e.getActionMasked()) {
                         case MotionEvent.ACTION_DOWN:
                             // 输入法窗口在真实窗口层里 → 直接点它的按键节点（比手势注入可靠，不会被 cancelled）
@@ -652,14 +652,14 @@ public class MainActivity extends Activity implements Net.Log {
                             return true;
                         }
                         // 坐标空间：画面=1024x608（CarWith 发过来的视频坐标）；屏幕=手机真实分辨率
-                        final int ux = touchSpace == 0 ? pt[0] : (int) (pt[0] * screenW() / (float) FakeHu.VIDEO_W);
-                        final int uy = touchSpace == 0 ? pt[1] : (int) (pt[1] * screenH() / (float) FakeHu.VIDEO_H);
+                        final int ux = touchSpace == 0 ? pt[0] : (int) (pt[0] * screenW() / (float) FakeHu.targetW);
+                        final int uy = touchSpace == 0 ? pt[1] : (int) (pt[1] * screenH() / (float) FakeHu.targetH);
                         final FakeHu fh = fakeHu;
                         if (fh == null) return true;
                         if (System.currentTimeMillis() - lastTouchLogAt > 1000) {
                             lastTouchLogAt = System.currentTimeMillis();
                             line("· 触控(CarLife通道) 点 画面(" + ux + "," + uy + ") 屏 "
-                                    + v.getWidth() + "x" + v.getHeight() + " → " + FakeHu.VIDEO_W + "x" + FakeHu.VIDEO_H
+                                    + v.getWidth() + "x" + v.getHeight() + " → " + FakeHu.targetW + "x" + FakeHu.targetH
                                     + "  [" + TOUCH_NAMES[touchMode] + " / 坐标" + SPACE_NAMES[touchSpace] + "]");
                         }
                         fh.sendTouch(FakeHu.TOUCH_DOWN, ux, uy);
@@ -1775,8 +1775,8 @@ public class MainActivity extends Activity implements Net.Log {
     private float dragFromX, dragFromY;
     private long dragLastSendAt;
 
-    private int cx(int v) { return touchSpace == 0 ? v : (int) (v * screenW() / (float) FakeHu.VIDEO_W); }
-    private int cy(int v) { return touchSpace == 0 ? v : (int) (v * screenH() / (float) FakeHu.VIDEO_H); }
+    private int cx(int v) { return touchSpace == 0 ? v : (int) (v * screenW() / (float) FakeHu.targetW); }
+    private int cy(int v) { return touchSpace == 0 ? v : (int) (v * screenH() / (float) FakeHu.targetH); }
     private View pvDot;
     /** 在预览画面上打一个落点十字，用来核对"是不是点飘了"。 */
     private static final String[] SPACE_NAMES = {"画面", "屏幕"};
@@ -1811,8 +1811,8 @@ public class MainActivity extends Activity implements Net.Log {
             if (w <= 0) return;
             pvDot.setVisibility(View.VISIBLE);
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) pvDot.getLayoutParams();
-            lp.leftMargin = Math.max(0, vx * w / FakeHu.VIDEO_W - dp(7));
-            lp.topMargin = Math.max(0, vy * h / FakeHu.VIDEO_H - dp(7));
+            lp.leftMargin = Math.max(0, vx * w / FakeHu.targetW - dp(7));
+            lp.topMargin = Math.max(0, vy * h / FakeHu.targetH - dp(7));
             pvDot.setLayoutParams(lp);
             pvDot.removeCallbacks(dotHide);
             pvDot.postDelayed(dotHide, 900);

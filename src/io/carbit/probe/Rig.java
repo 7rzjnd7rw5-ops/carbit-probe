@@ -223,18 +223,34 @@ public final class Rig {
         }
         rvQPeak = Math.max(rvQPeak, rvQ.size());
         if (!rvQ.offer(p)) {
-            // 8.33：满队列不再"整段清空 + 等下一个 IDR"。CarWith 基本只在开局发一次 IDR，
-            // 一清空就永久没东西可推 → 仪表等不到帧就判超时、反复重连（18:11–18:13 那 39 次会话就是这来的）。
-            // 改成滑动窗口：丢最旧的一帧，保住最近这一串连续帧，让仪表一直有帧可拉。
-            byte[] oldest = rvQ.poll();
-            if (oldest != null) {
-                rvDropped++;
-                if (isKeyFrame(oldest)) rvKeyDropped++;
+            // 8.46：队列满时只丢 P 帧，绝不丢关键帧（I/SPS）。
+            // 以前是"按最旧滑出"，把 IDR 一起扔掉 —— 仪表解码器一断参考链就停在最后一帧，
+            // 表现为每 80 秒左右"仪表静默 5 秒 → 全量重连"（11-30 13:29/13:31/13:32/13:34 四轮）。
+            // 现在从队头找第一个 P 帧扔掉，IDR 原地保留；坏掉的只是 GOP 中间某几帧，
+            // 最多花屏到下个 IDR（约 2 秒）就自己恢复，不会再整段断流。
+            boolean droppedP = false;
+            java.util.Iterator<byte[]> it = rvQ.iterator();
+            int scan = 0;
+            while (it.hasNext() && scan < 16) {
+                byte[] cand = it.next();
+                scan++;
+                if (!isKeyFrame(cand)) {
+                    try { it.remove(); } catch (Throwable ignored) { }
+                    rvDropped++;
+                    droppedP = true;
+                    break;
+                }
+            }
+            if (!droppedP) {
+                // 极端情况：队里全是关键帧，退化成丢最旧一帧，并记账
+                byte[] oldest = rvQ.poll();
+                if (oldest != null) { rvDropped++; rvKeyDropped++; }
             }
             if (!rvQ.offer(p)) rvDropped++;
             if (rvDropped == 1 || rvDropped % 300 == 0) {
                 Net.Log lg = slog;
-                if (lg != null) lg.line("   × 推得跟不上：按最旧帧滑出（累计丢 " + rvDropped + " 帧，其中关键帧 " + rvKeyDropped + "），仪表仍能持续拉到帧");
+                if (lg != null) lg.line("   × 推得跟不上：按最旧 P 帧滑出（保护关键帧，累计丢 " + rvDropped
+                        + " 帧，其中被迫丢关键帧 " + rvKeyDropped + " 次）");
             }
         }
         // 等关键帧超时检测：CarWith 可能只在开局发一次 IDR，之后全是 P 帧
@@ -483,6 +499,8 @@ public final class Rig {
         if (w != rvW || h != rvH) {
             rvW = w; rvH = h;
             rvIdle = null;
+            // 8.45：仪表报了它自己的 RV 尺寸 → 让假车机按这个尺寸去要流（25 款仪表适配）
+            FakeHu.onDashSize(w, h);
         }
     }
 

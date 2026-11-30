@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")"
 
-export JDK_HOME=/tmp/cpbuild/jdk-21.0.2.jdk/Contents/Home
+export JDK_HOME=/tmp/cpbuild/jdk-21.0.13.1+2/Contents/Home
 export BUILD_TOOLS=/tmp/bt/android-14
 export ANDROID_JAR=/tmp/cpbuild/android.jar
 export ZXING_JAR=/tmp/cpbuild/zxing.jar
