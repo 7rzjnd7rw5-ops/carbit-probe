@@ -77,8 +77,15 @@ public final class Rig {
     private static final ArrayBlockingQueue<byte[]> rvQ = new ArrayBlockingQueue<byte[]>(90);   // 8.55：回到 8.42 的 90 格
     /** 队列峰值：仪表拉得比 CarWith 出得慢时，这个数就是"凭空多出来的延迟帧数" */
     private static volatile int rvQPeak = 0;
-    /** 8.56：缓冲深度可调（15/30/60/90）。只影响"能扛多长的顿挫"，越深越稳、延迟越大。 */
+    /** 8.56：缓冲深度可调。只影响"能扛多长的顿挫"，越深越稳、延迟越大。 */
     public static volatile int rvDepth = 15;
+    /** 8.57：自动深度——平时压到 10 帧（≈330ms），仪表一停顿就按停顿长度临时加垫，5 秒没再停就慢慢收回。 */
+    public static volatile boolean rvDepthAuto = true;
+    private static volatile int rvDepthAutoV = 10;
+    private static volatile long rvStallMaxMs = 0;
+
+    /** 当前生效的缓冲深度（自动模式返回自适应值）。 */
+    static int depthNow() { return rvDepthAuto ? rvDepthAutoV : rvDepth; }
     /** 最近一个完整关键帧：仪表拉取时队列恰好空掉，就把这个 IDR 再发一次，避免"什么都不发→仪表停在 logo" */
     private static volatile byte[] rvLastKey;
     /** 预编好的黑场关键帧：仪表一问就回它，保证 10920 会话不被判超时 */
@@ -259,7 +266,7 @@ public final class Rig {
         // 8.50：仪表已经撒手（1.5 秒没来要帧）之后 CarWith 还在灌，这时候丢的帧跟"推不推得动"无关，
         // 单独记账，不再污染"推得跟不上"这个指标。
         boolean idleDrop = (rvLastPullMs == 0 || System.currentTimeMillis() - rvLastPullMs > 1500);
-        if (rvQ.size() >= rvDepth || !rvQ.offer(p)) {
+        if (rvQ.size() >= depthNow() || !rvQ.offer(p)) {
             // 8.46：队列满时只丢 P 帧，绝不丢关键帧（I/SPS）。
             // 以前是"按最旧滑出"，把 IDR 一起扔掉 —— 仪表解码器一断参考链就停在最后一帧，
             // 表现为每 80 秒左右"仪表静默 5 秒 → 全量重连"（11-30 13:29/13:31/13:32/13:34 四轮）。
@@ -283,7 +290,7 @@ public final class Rig {
                 byte[] oldest = rvQ.poll();
                 if (oldest != null) { if (idleDrop) rvDroppedIdle++; else { rvDropped++; rvKeyDropped++; } }
             }
-            if (rvQ.size() >= rvDepth || !rvQ.offer(p)) { if (idleDrop) rvDroppedIdle++; else rvDropped++; }
+            if (rvQ.size() >= depthNow() || !rvQ.offer(p)) { if (idleDrop) rvDroppedIdle++; else rvDropped++; }
             if (rvDropped > 0 && (rvDropped == 1 || rvDropped % 300 == 0)) {
                 Net.Log lg = slog;
                 if (lg != null) lg.line("   × 推得跟不上：按最旧 P 帧滑出（保护关键帧，累计丢 " + rvDropped
@@ -378,18 +385,34 @@ public final class Rig {
         // 回帧率就再没上过 27（最近两轮都是 26~27，源 29）——每空一次队列就把仪表晾 100ms，它自己的
         // 请求循环被我们越拖越慢，最后干脆不拉了。
         // 现在只保留"队列真堆到 90 格（约 3 秒）才修剪"这一条，作为兜底。
-        if (rvQ.size() > rvDepth) {
+        int dCur = depthNow();
+        if (rvQ.size() > dCur) {
             java.util.Iterator<byte[]> it = rvQ.iterator();
-            while (rvQ.size() > Math.max(2, rvDepth - 5) && it.hasNext()) {
+            while (rvQ.size() > Math.max(2, dCur - 5) && it.hasNext()) {
                 byte[] cand = it.next();
                 if (!isKeyFrame(cand)) { try { it.remove(); rvTrim++; } catch (Throwable ignored) { } }
             }
             if (rvTrim == 1 || rvTrim % 300 == 0) {
                 Net.Log lg = slog;
-                if (lg != null) lg.line("   [10920] 积压修剪：队列>" + rvDepth + " 帧，主动丢旧 P 帧收回到 " + Math.max(2, rvDepth - 5) + " 帧（累计修 " + rvTrim + " 帧）");
+                if (lg != null) lg.line("   [10920] 积压修剪：队列>" + dCur + " 帧，主动丢旧 P 帧收回到 " + Math.max(2, dCur - 5) + " 帧（累计修 " + rvTrim + " 帧）");
             }
         }
         long waitStart = System.currentTimeMillis();
+        // 8.57：自适应缓冲。180ms 以内的抖动不管；超过就按"每秒 30 帧"折成需要的帧数再加 8 帧余量。
+        // 变大立刻生效（宁可慢一点也别断），变小交给 5 秒节奏块慢慢退，避免来回抖。
+        if (rvDepthAuto && rvLastReplyMs > 0) {
+            long gap = System.currentTimeMillis() - rvLastReplyMs;
+            if (gap > rvStallMaxMs) rvStallMaxMs = gap;
+            if (gap > 180) {
+                int need = (int) Math.min(90, gap * 30 / 1000 + 8);
+                if (need > rvDepthAutoV) {
+                    rvDepthAutoV = need;
+                    Net.Log lg2 = slog;
+                    if (lg2 != null) lg2.line("   [10920] 自动缓冲：仪表停顿 " + gap + "ms → 垫到 " + need
+                            + " 帧（约 " + (need * 1000 / 30) + "ms）");
+                }
+            }
+        }
         try { car = rvQ.poll(RV_REPEAT_AFTER_MS, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Throwable ignored) { }
         rvWaitMsSum += System.currentTimeMillis() - waitStart; rvWaitN++;
         // 仪表几乎是"问一帧给一帧"的节奏，和 CarWith 的 30fps 打平，队列经常一瞬间是空的。
@@ -414,10 +437,16 @@ public final class Rig {
         if (now2 - rvPaceAt >= 5000 && rvWaitN > 0) {
             long dWait = rvWaitMsSum, dN = rvWaitN, dFresh = rvFreshReplies;
             long dt = Math.max(1, now2 - rvPaceAt);
+            int dShow = depthNow();
+            if (rvDepthAuto) {
+                // 5 秒内最大停顿 < 150ms → 这档缓冲多余，收回 3 帧，慢慢退回 10
+                if (rvStallMaxMs < 150 && rvDepthAutoV > 10) rvDepthAutoV = Math.max(10, rvDepthAutoV - 3);
+                rvStallMaxMs = 0;
+            }
             if (log != null) log.line("   [10920] ⇄ 节奏：源帧 " + (rvCarCount * 1000 / Math.max(1, now2 - rvStartAt)) + "fps / 回帧 "
                     + (rvSent * 1000 / Math.max(1, now2 - rvStartAt)) + "fps ｜ 近 5s 等新帧 "
                     + (dWait / dN) + "ms 均值，等到 " + dFresh + " 次，重复 " + (dN - dFresh) + " 次 ｜ 等新帧上限="
-                    + RV_REPEAT_AFTER_MS + "ms");
+                    + RV_REPEAT_AFTER_MS + "ms ｜ 缓冲 " + dShow + " 帧" + (rvDepthAuto ? "（自动）" : "（手动）"));
             rvWaitMsSum = 0; rvWaitN = 0; rvFreshReplies = 0; rvPaceAt = now2;
         }
         if (car == null && rvLastOut != null) {
@@ -640,8 +669,9 @@ public final class Rig {
         rvSent = 0; rvBytes = 0; rvCarCount = 0; rvCarUsed = 0; rvLastPullMs = 0;
         rvStartAt = System.currentTimeMillis(); rvWaitMsSum = 0; rvWaitN = 0; rvFreshReplies = 0; rvPaceAt = 0; rvTrim = 0;
         rvDropped = 0; rvDroppedIdle = 0; rvKey = 0; rvGaps = 0; rvQ.clear();
-        lg.line("· 缓冲深度 " + rvDepth + " 帧（约 " + (rvDepth * 1000 / 30) + "ms），推流方式="
-                + (txMode ? "转码" : "透传"));
+        rvDepthAutoV = 10; rvStallMaxMs = 0;
+        lg.line("· 缓冲深度 " + (rvDepthAuto ? ("自动（起始 " + rvDepthAutoV + " 帧）") : (rvDepth + " 帧"))
+                + "，推流方式=" + (txMode ? "转码" : "透传"));
         rvLastHbMs = 0;
         rvLastKeyMs = System.currentTimeMillis(); rvStaticRun = 0;
         cfgW = 0; cfgH = 0; cfgFps = 0;

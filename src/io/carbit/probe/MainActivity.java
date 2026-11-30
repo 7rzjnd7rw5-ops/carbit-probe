@@ -727,8 +727,8 @@ public class MainActivity extends Activity implements Net.Log {
         chipRow.addView(silentModeBtn, new LinearLayout.LayoutParams(0, dp(34), 1f));
 
         // 8.56：缓冲深度——15 跟手 / 30 折中 / 60 / 90 最稳
-        try { bufDepth = getSharedPreferences("rig", MODE_PRIVATE).getInt("bufDepth", 15); } catch (Throwable ignored) { }
-        Rig.rvDepth = bufDepth;
+        try { bufDepth = getSharedPreferences("rig", MODE_PRIVATE).getInt("bufDepth", -1); } catch (Throwable ignored) { }
+        applyBufDepth();
         bufDepthBtn = new Button(this);
         bufDepthBtn.setAllCaps(false);
         bufDepthBtn.setTextSize(11.5f);
@@ -738,14 +738,19 @@ public class MainActivity extends Activity implements Net.Log {
         bufDepthBtn.setBackground(roundBg(0xFF1B2430, 10, 0xFF2E3D4C));
         refreshBufBtn();
         bufDepthBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
-            if (bufDepth == 15) bufDepth = 30;
-            else if (bufDepth == 30) bufDepth = 60;
+            // -1 表示自动；之后按 8/15/25/40/60/90 手动档循环
+            if (bufDepth < 0) bufDepth = 8;
+            else if (bufDepth == 8) bufDepth = 15;
+            else if (bufDepth == 15) bufDepth = 25;
+            else if (bufDepth == 25) bufDepth = 40;
+            else if (bufDepth == 40) bufDepth = 60;
             else if (bufDepth == 60) bufDepth = 90;
-            else bufDepth = 15;
-            Rig.rvDepth = bufDepth;
+            else bufDepth = -1;
+            applyBufDepth();
             try { getSharedPreferences("rig", MODE_PRIVATE).edit().putInt("bufDepth", bufDepth).apply(); } catch (Throwable ignored) { }
             refreshBufBtn();
-            line("· 缓冲深度 → " + bufDepth + " 帧（约 " + (bufDepth * 1000 / 30) + "ms 延迟）——下一次「开始投屏」生效");
+            if (bufDepth < 0) line("· 缓冲深度 → 自动：平时 10 帧（≈330ms），仪表停顿就临时加深，5 秒平稳后再收回");
+            else line("· 缓冲深度 → " + bufDepth + " 帧（约 " + (bufDepth * 1000 / 30) + "ms）——立刻生效，不用重开投屏");
         } });
         LinearLayout.LayoutParams bdLp = new LinearLayout.LayoutParams(0, dp(34), 1f);
         bdLp.leftMargin = dp(5);
@@ -1532,7 +1537,7 @@ public class MainActivity extends Activity implements Net.Log {
     private boolean silentObserving;   // 8.50：仪表停拉后先空等 15 秒观测，不急着重连
     private boolean silentHalfMode = true;   // 8.52：静默恢复方式——true=半重连(只卸仪表侧会话) / false=全量重连
     private Button silentModeBtn;
-    private int bufDepth = 15;               // 8.56：缓冲深度 15/30/60/90
+    private int bufDepth = -1;               // 8.57：-1=自动，否则手动深度 8/15/25/40/60/90
     private Button bufDepthBtn;
     private boolean txStreamMode = false;    // 8.53：推流方式——false=透传(CarWith 帧原样转发) / true=转码(解到 Surface 再重编)
     private Button txModeBtn;
@@ -1808,10 +1813,21 @@ public class MainActivity extends Activity implements Net.Log {
     }
 
     /** 8.56：把当前缓冲深度刷到按钮上 */
+    /** 8.57：把档位落到 Rig 上（运行中也能改，下一帧就按新深度走） */
+    private void applyBufDepth() {
+        Rig.rvDepthAuto = (bufDepth < 0);
+        if (bufDepth > 0) Rig.rvDepth = bufDepth;
+    }
+
     private void refreshBufBtn() {
         if (bufDepthBtn == null) return;
-        bufDepthBtn.setText("缓冲：" + bufDepth + "帧（点切换）");
-        bufDepthBtn.setTextColor(bufDepth <= 15 ? 0xFF7FD1A0 : (bufDepth <= 30 ? 0xFFD9C441 : 0xFFD98A41));
+        if (bufDepth < 0) {
+            bufDepthBtn.setText("缓冲：自动");
+            bufDepthBtn.setTextColor(0xFF7FD1A0);
+        } else {
+            bufDepthBtn.setText("缓冲：" + bufDepth + "帧");
+            bufDepthBtn.setTextColor(bufDepth <= 15 ? 0xFF7FD1A0 : (bufDepth <= 40 ? 0xFFD9C441 : 0xFFD98A41));
+        }
     }
 
     /** 8.53：把当前推流方式刷到按钮上 */
