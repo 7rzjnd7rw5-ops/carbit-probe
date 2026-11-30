@@ -819,6 +819,27 @@ public class MainActivity extends Activity implements Net.Log {
         panelHead.addView(closeBtn, new LinearLayout.LayoutParams(dp(56), dp(28)));
         panel.addView(panelHead);
 
+        // 8.52：静默恢复方式切换（半重连 / 全量重连），点了立刻生效并记住
+        try { silentHalfMode = getSharedPreferences("rig", MODE_PRIVATE).getBoolean("silentHalf", true); } catch (Throwable ignored) { }
+        silentModeBtn = new Button(this);
+        silentModeBtn.setAllCaps(false);
+        silentModeBtn.setTextSize(11);
+        silentModeBtn.setPadding(0, 0, 0, 0);
+        silentModeBtn.setMinHeight(0);
+        silentModeBtn.setMinimumHeight(0);
+        refreshSilentBtn();
+        silentModeBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+            silentHalfMode = !silentHalfMode;
+            try { getSharedPreferences("rig", MODE_PRIVATE).edit().putBoolean("silentHalf", silentHalfMode).apply(); } catch (Throwable ignored) { }
+            refreshSilentBtn();
+            line("· 静默恢复方式已切到「" + (silentHalfMode ? "半重连" : "全量重连") + "」"
+                    + (silentHalfMode ? "（只卸仪表侧会话，CarWith 取流不动）" : "（停掉取流整段重来）"));
+        } });
+        LinearLayout.LayoutParams smLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
+        smLp.topMargin = dp(6);
+        panel.addView(silentModeBtn, smLp);
+
         statusView = new TextView(this);
         statusView.setTextColor(Color.parseColor("#9AA4B2"));
         statusView.setTextSize(12);
@@ -1461,6 +1482,8 @@ public class MainActivity extends Activity implements Net.Log {
     private boolean wasStreaming;
     private boolean silentRebooting;   // 8.36：正在因「仪表静默」整段重连，防止看门狗重入
     private boolean silentObserving;   // 8.50：仪表停拉后先空等 15 秒观测，不急着重连
+    private boolean silentHalfMode = true;   // 8.52：静默恢复方式——true=半重连(只卸仪表侧会话) / false=全量重连
+    private Button silentModeBtn;
     private long silentObserveAt;
     private boolean silentGaveUp;
     private int silentFixes;
@@ -1732,6 +1755,13 @@ public class MainActivity extends Activity implements Net.Log {
         return rig != null && rig.isRunning() && !Rig.starved();
     }
 
+    /** 8.52：把当前静默恢复方式刷到按钮上 */
+    private void refreshSilentBtn() {
+        if (silentModeBtn == null) return;
+        silentModeBtn.setText("静默恢复：" + (silentHalfMode ? "半重连（点切换）" : "全量重连（点切换）"));
+        silentModeBtn.setTextColor(silentHalfMode ? 0xFF7FD1A0 : 0xFFD9A441);
+    }
+
     /** 每 3 秒看一眼：投屏"活着"但其实收不到关键帧了（锁屏/熄屏后 CarWith 不再发 IDR），就整段重连。 */
     private void watchdogTick() {
         try {
@@ -1746,7 +1776,27 @@ public class MainActivity extends Activity implements Net.Log {
                     // 8.50：先开一个 15 秒观测窗口，什么都不做，只看它会不会自己回来。
                     // 这一步是为了区分"仪表 App 崩了/切走了"和"它在等我们某个东西"：
                     // 崩了就一直不说话；等东西的话，窗口里往往能看到它先探一下再恢复。
-                    if (!silentObserving) {
+                    if (!silentHalfMode) {
+                        // 全量模式（8.48 及以前的老办法）：不观测，停掉取流整段重来。
+                        // 8.52：既然半重连有风险（万一仪表就认“重开一次”），两种都留着，界面上按钮切。
+                        if (silentFixes >= 3) {
+                            if (!silentGaveUp) {
+                                silentGaveUp = true;
+                                line("· ⚠ 仪表已连续 3 次静默停拉（全量模式），不再自动重连了——"
+                                        + "先排查是不是仪表那边自己退出了投屏，或 Wi-Fi 被蓝牙掐了");
+                            }
+                        } else {
+                            silentFixes++;
+                            silentRebooting = true;
+                            line("· ⚠ 仪表停拉 " + (Rig.msSincePull() / 1000) + " 秒，全量重连第 " + silentFixes + " 次（当前是「全量重连」模式）");
+                            doStopAll();
+                            ui.postDelayed(new Runnable() { @Override public void run() {
+                                silentRebooting = false;
+                                autoReboot = true;
+                                try { doStartAll(); } finally { autoReboot = false; }
+                            } }, 1500);
+                        }
+                    } else if (!silentObserving) {
                         silentObserving = true;
                         silentObserveAt = System.currentTimeMillis();
                         long hb = Rig.msSinceHb();
