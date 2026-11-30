@@ -74,7 +74,7 @@ public final class Rig {
     /** 8.50：6 格（≈200ms）撑不住仪表那种"停拉 230ms 再连珠炮补帧"的节奏——
      *  16:21 那轮就是队列贴顶、一次被打掉 57 帧。放到 15 格（≈500ms），
      *  稳态队列照样回 0，只有仪表顿挫时才临时吃缓冲。 */
-    private static final ArrayBlockingQueue<byte[]> rvQ = new ArrayBlockingQueue<byte[]>(15);
+    private static final ArrayBlockingQueue<byte[]> rvQ = new ArrayBlockingQueue<byte[]>(90);   // 8.55：回到 8.42 的 90 格
     /** 队列峰值：仪表拉得比 CarWith 出得慢时，这个数就是"凭空多出来的延迟帧数" */
     private static volatile int rvQPeak = 0;
     /** 最近一个完整关键帧：仪表拉取时队列恰好空掉，就把这个 IDR 再发一次，避免"什么都不发→仪表停在 logo" */
@@ -88,7 +88,7 @@ public final class Rig {
     private static volatile long rvPulls;
     private static long rvRateAt;
     /** 8.48：照官方 repeat-previous-frame-after=100000µs → 没新帧最多等 100ms 就重复上一帧（10fps 地板）。 */
-    static final long RV_REPEAT_AFTER_MS = 100L;
+    static final long RV_REPEAT_AFTER_MS = 20L;   // 8.55：8.48 的 100ms 地板是回帧率掉到 26 的元凶，退回 20ms
     private static long rvWaitMsSum, rvWaitN, rvFreshReplies, rvPaceAt, rvStartAt;
     /** 8.49：为压延迟主动修剪掉的旧帧数（不等于"推得跟不上"的丢弃）。 */
     private static int rvTrim;
@@ -369,23 +369,22 @@ public final class Rig {
     /** 车机要一帧：编一张画布推过去（4B 长度 + H264，官方 10920 数据口格式）。 */
     void serveRvFrame(java.io.OutputStream out) throws java.io.IOException {
         byte[] car = null;
-        // 8.48：照官方包（net.easyconn.carman.HardCodec）的语义做——
-        // 官方 MediaFormat 里是 frame-rate=36 + repeat-previous-frame-after=100000µs，
-        // 也就是"有帧就发，没帧最多等 100ms（=10fps 地板）再重复上一帧"。
-        // 我们拿不到 CarWith 的编码器参数，就在回帧这一层复刻同样的节奏：等新帧最多 100ms。
-        // 8.49：取帧前先修剪积压——队列里超过 3 帧就先扔掉最旧的 P 帧，只留 2 帧，
-        // 保证"马上要发的那帧"最多只落后 2 帧（30fps ≈ 66ms），不会悄悄攒成秒级延迟。
-        // 8.50：修剪阈值跟着队列放大到 15。只有真的攒超过 0.5 秒（正常不会发生）才收一次，
-        // 收到 10 帧就停，别像 8.49 那样在仪表 230ms 顿挫时把整段 GOP 抽空。
-        if (rvQ.size() > 15) {
+        // 8.55：回滚 8.47~8.50 在出帧这一层叠的三层节流，回到 8.42 的简单版本。
+        // 依据：8.42（11-29 11:29:53→11:40:03）连续跑 10 分 10 秒没断——
+        //   源 18106 帧 / 610 秒 = 29.7fps，推给仪表 17962 帧 = 29.4fps，全程只丢 174 帧，队列稳定在 70~90。
+        // 之后 8.47 加 15fps 节流、8.48 把等新帧的地板抬到 100ms、8.49 队列砍到 6、8.50 改成 15 并加修剪，
+        // 回帧率就再没上过 27（最近两轮都是 26~27，源 29）——每空一次队列就把仪表晾 100ms，它自己的
+        // 请求循环被我们越拖越慢，最后干脆不拉了。
+        // 现在只保留"队列真堆到 90 格（约 3 秒）才修剪"这一条，作为兜底。
+        if (rvQ.size() > 90) {
             java.util.Iterator<byte[]> it = rvQ.iterator();
-            while (rvQ.size() > 10 && it.hasNext()) {
+            while (rvQ.size() > 85 && it.hasNext()) {
                 byte[] cand = it.next();
                 if (!isKeyFrame(cand)) { try { it.remove(); rvTrim++; } catch (Throwable ignored) { } }
             }
             if (rvTrim == 1 || rvTrim % 300 == 0) {
                 Net.Log lg = slog;
-                if (lg != null) lg.line("   [10920] 积压修剪：队列>15 帧（超 0.5 秒），主动丢旧 P 帧收回到 10 帧（累计修 " + rvTrim + " 帧）");
+                if (lg != null) lg.line("   [10920] 积压修剪：队列>90 帧，主动丢旧 P 帧收回到 85 帧（累计修 " + rvTrim + " 帧）");
             }
         }
         long waitStart = System.currentTimeMillis();
@@ -415,7 +414,7 @@ public final class Rig {
             long dt = Math.max(1, now2 - rvPaceAt);
             if (log != null) log.line("   [10920] ⇄ 节奏：源帧 " + (rvCarCount * 1000 / Math.max(1, now2 - rvStartAt)) + "fps / 回帧 "
                     + (rvSent * 1000 / Math.max(1, now2 - rvStartAt)) + "fps ｜ 近 5s 等新帧 "
-                    + (dWait / dN) + "ms 均值，等到 " + dFresh + " 次，重复 " + (dN - dFresh) + " 次 ｜ 10fps 地板="
+                    + (dWait / dN) + "ms 均值，等到 " + dFresh + " 次，重复 " + (dN - dFresh) + " 次 ｜ 等新帧上限="
                     + RV_REPEAT_AFTER_MS + "ms");
             rvWaitMsSum = 0; rvWaitN = 0; rvFreshReplies = 0; rvPaceAt = now2;
         }
