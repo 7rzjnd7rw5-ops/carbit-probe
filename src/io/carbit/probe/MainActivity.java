@@ -1430,6 +1430,7 @@ public class MainActivity extends Activity implements Net.Log {
     private void doStopAll() {
         bootAutoDone = true;   // 手动停下就别再被启动自检拉起来
         wasStreaming = false;
+        silentObserving = false;   // 8.50：停就清掉观测窗口，别带到下一轮
         try { getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); } catch (Throwable ignored) { }
         line("");
         line("=== 全部停止 ===");
@@ -1459,6 +1460,8 @@ public class MainActivity extends Activity implements Net.Log {
     private long lastImeMissAt;
     private boolean wasStreaming;
     private boolean silentRebooting;   // 8.36：正在因「仪表静默」整段重连，防止看门狗重入
+    private boolean silentObserving;   // 8.50：仪表停拉后先空等 15 秒观测，不急着重连
+    private long silentObserveAt;
     private boolean silentGaveUp;
     private int silentFixes;
     private boolean autoReboot;        // 8.36：这次 doStartAll 是看门狗发起的
@@ -1740,25 +1743,49 @@ public class MainActivity extends Activity implements Net.Log {
                     doStartAll();
                 } else if (Rig.pullSilent(5000) && !silentRebooting) {
                     // 8.36：仪表静默撒手——它既不要帧也不要心跳，但 TCP 还挂着，光等是等不回来的。
-                    if (silentFixes >= 3) {
-                        if (!silentGaveUp) {
-                            silentGaveUp = true;
-                            line("· ⚠ 仪表已连续 3 次静默停拉，不再自动重连了——"
-                                    + "先排查是不是仪表那边自己退出了投屏，或 Wi-Fi 被蓝牙掐了");
-                        }
-                    } else {
-                        silentFixes++;
-                        silentRebooting = true;
-                        long gap = Rig.msSincePull();
+                    // 8.50：先开一个 15 秒观测窗口，什么都不做，只看它会不会自己回来。
+                    // 这一步是为了区分"仪表 App 崩了/切走了"和"它在等我们某个东西"：
+                    // 崩了就一直不说话；等东西的话，窗口里往往能看到它先探一下再恢复。
+                    if (!silentObserving) {
+                        silentObserving = true;
+                        silentObserveAt = System.currentTimeMillis();
+                        long hb = Rig.msSinceHb();
                         line("");
-                        line("· ⚠ 仪表静默 " + (gap / 1000) + " 秒没来要帧（也没心跳，TCP 未断）→ 判定它撒手，"
-                                + "全量重连第 " + silentFixes + " 次");
-                        doStopAll();
-                        ui.postDelayed(new Runnable() { @Override public void run() {
-                            silentRebooting = false;
-                            autoReboot = true;
-                            try { doStartAll(); } finally { autoReboot = false; }
-                        } }, 1500);
+                        line("· ⚠ 仪表停拉 " + (Rig.msSincePull() / 1000) + " 秒（心跳 "
+                                + (hb < 0 ? "从未收到" : "已停 " + (hb / 1000) + " 秒") + "，TCP 未断）"
+                                + "→ 先观测 15 秒不重连，看它会不会自己回来");
+                    } else {
+                        long waited = (System.currentTimeMillis() - silentObserveAt) / 1000;
+                        if (!Rig.pullSilent(5000)) {
+                            silentObserving = false;
+                            line("· √ 仪表自己回来了（空等 " + waited + " 秒后重新拉帧）——它只是短暂停摆，没重连");
+                        } else if (waited >= 15) {
+                            silentObserving = false;
+                            if (silentFixes >= 3) {
+                                if (!silentGaveUp) {
+                                    silentGaveUp = true;
+                                    line("· ⚠ 仪表已连续 3 次静默停拉，不再自动重连了——"
+                                            + "先排查是不是仪表那边自己退出了投屏，或 Wi-Fi 被蓝牙掐了");
+                                }
+                            } else {
+                                silentFixes++;
+                                silentRebooting = true;
+                                long hb = Rig.msSinceHb();
+                                line("· ⚠ 观测满 15 秒，仪表一句都没说"
+                                        + (hb < 0 ? "（心跳从未收到）" : "（心跳已停 " + (hb / 1000) + " 秒）")
+                                        + "→ 判定它真撒手，全量重连第 " + silentFixes + " 次");
+                                doStopAll();
+                                ui.postDelayed(new Runnable() { @Override public void run() {
+                                    silentRebooting = false;
+                                    autoReboot = true;
+                                    try { doStartAll(); } finally { autoReboot = false; }
+                                } }, 1500);
+                            }
+                        } else {
+                            line("   …观测 " + waited + "s：仍无 0x0072（心跳 "
+                                    + (Rig.msSinceHb() < 0 ? "从未" : "停 " + (Rig.msSinceHb() / 1000) + "s")
+                                    + "），TCP 未断");
+                        }
                     }
                 }
             }

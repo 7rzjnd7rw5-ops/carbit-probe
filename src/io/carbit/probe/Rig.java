@@ -71,9 +71,10 @@ public final class Rig {
     private static volatile long rvCarMs;
     /** 待推队列：仪表按 0x0072 一帧一帧拉。8.33 起容量 90（约 3 秒），够吃掉仪表几百毫秒的停顿；
      *  20 帧只有 0.67 秒，18:11 那次就是被 715ms 的停拉顶爆，然后一路恶性循环。 */
-    /** 8.49：90 格在 30fps 下等于 3 秒延迟，积压藏在队列里看不出来。压到 6 格（≈200ms），
-     *  再配 serve 前的最旧帧修剪，延迟基本恒定在 1~2 帧。 */
-    private static final ArrayBlockingQueue<byte[]> rvQ = new ArrayBlockingQueue<byte[]>(6);
+    /** 8.50：6 格（≈200ms）撑不住仪表那种"停拉 230ms 再连珠炮补帧"的节奏——
+     *  16:21 那轮就是队列贴顶、一次被打掉 57 帧。放到 15 格（≈500ms），
+     *  稳态队列照样回 0，只有仪表顿挫时才临时吃缓冲。 */
+    private static final ArrayBlockingQueue<byte[]> rvQ = new ArrayBlockingQueue<byte[]>(15);
     /** 队列峰值：仪表拉得比 CarWith 出得慢时，这个数就是"凭空多出来的延迟帧数" */
     private static volatile int rvQPeak = 0;
     /** 最近一个完整关键帧：仪表拉取时队列恰好空掉，就把这个 IDR 再发一次，避免"什么都不发→仪表停在 logo" */
@@ -92,6 +93,11 @@ public final class Rig {
     /** 8.49：为压延迟主动修剪掉的旧帧数（不等于"推得跟不上"的丢弃）。 */
     private static int rvTrim;
     private static int rvDropped, rvKey, rvGaps, rvKeyDropped;   // 丢弃帧数 / 关键帧数 / 断流重同步次数 / 被丢掉的关键帧数
+    /** 8.50：仪表已经不要帧了（TCP 还挂着）那段时间里 CarWith 继续灌、被入队丢掉的帧。
+     *  这些不该算进"推得跟不上"，否则每次断连结算都会虚高（16:15 那轮虚报了 160 帧）。 */
+    private static int rvDroppedIdle;
+    /** 8.50：最后一次收到 10921 心跳(0x0040)的时刻，用于判断"心跳和拉帧是不是一起停的"。 */
+    private static volatile long rvLastHbMs;
     private static long rvLastKeyMs, rvLastSize, rvStaticRun;
     private static volatile byte[] rvSpsPps;
     private static int rvCarCount, rvCarUsed;
@@ -229,6 +235,9 @@ public final class Rig {
             return;
         }
         rvQPeak = Math.max(rvQPeak, rvQ.size());
+        // 8.50：仪表已经撒手（1.5 秒没来要帧）之后 CarWith 还在灌，这时候丢的帧跟"推不推得动"无关，
+        // 单独记账，不再污染"推得跟不上"这个指标。
+        boolean idleDrop = (rvLastPullMs == 0 || System.currentTimeMillis() - rvLastPullMs > 1500);
         if (!rvQ.offer(p)) {
             // 8.46：队列满时只丢 P 帧，绝不丢关键帧（I/SPS）。
             // 以前是"按最旧滑出"，把 IDR 一起扔掉 —— 仪表解码器一断参考链就停在最后一帧，
@@ -243,7 +252,7 @@ public final class Rig {
                 scan++;
                 if (!isKeyFrame(cand)) {
                     try { it.remove(); } catch (Throwable ignored) { }
-                    rvDropped++;
+                    if (idleDrop) rvDroppedIdle++; else rvDropped++;
                     droppedP = true;
                     break;
                 }
@@ -251,9 +260,9 @@ public final class Rig {
             if (!droppedP) {
                 // 极端情况：队里全是关键帧，退化成丢最旧一帧，并记账
                 byte[] oldest = rvQ.poll();
-                if (oldest != null) { rvDropped++; rvKeyDropped++; }
+                if (oldest != null) { if (idleDrop) rvDroppedIdle++; else { rvDropped++; rvKeyDropped++; } }
             }
-            if (!rvQ.offer(p)) rvDropped++;
+            if (!rvQ.offer(p)) { if (idleDrop) rvDroppedIdle++; else rvDropped++; }
             if (rvDropped == 1 || rvDropped % 300 == 0) {
                 Net.Log lg = slog;
                 if (lg != null) lg.line("   × 推得跟不上：按最旧 P 帧滑出（保护关键帧，累计丢 " + rvDropped
@@ -347,15 +356,17 @@ public final class Rig {
         // 我们拿不到 CarWith 的编码器参数，就在回帧这一层复刻同样的节奏：等新帧最多 100ms。
         // 8.49：取帧前先修剪积压——队列里超过 3 帧就先扔掉最旧的 P 帧，只留 2 帧，
         // 保证"马上要发的那帧"最多只落后 2 帧（30fps ≈ 66ms），不会悄悄攒成秒级延迟。
-        if (rvQ.size() > 3) {
+        // 8.50：修剪阈值跟着队列放大到 15。只有真的攒超过 0.5 秒（正常不会发生）才收一次，
+        // 收到 10 帧就停，别像 8.49 那样在仪表 230ms 顿挫时把整段 GOP 抽空。
+        if (rvQ.size() > 15) {
             java.util.Iterator<byte[]> it = rvQ.iterator();
-            while (rvQ.size() > 2 && it.hasNext()) {
+            while (rvQ.size() > 10 && it.hasNext()) {
                 byte[] cand = it.next();
                 if (!isKeyFrame(cand)) { try { it.remove(); rvTrim++; } catch (Throwable ignored) { } }
             }
             if (rvTrim == 1 || rvTrim % 300 == 0) {
                 Net.Log lg = slog;
-                if (lg != null) lg.line("   [10920] 积压修剪：队列>3 帧，主动丢掉旧 P 帧保低延迟（累计修 " + rvTrim + " 帧）");
+                if (lg != null) lg.line("   [10920] 积压修剪：队列>15 帧（超 0.5 秒），主动丢旧 P 帧收回到 10 帧（累计修 " + rvTrim + " 帧）");
             }
         }
         long waitStart = System.currentTimeMillis();
@@ -562,6 +573,12 @@ public final class Rig {
         return t == 0 ? -1 : System.currentTimeMillis() - t;
     }
 
+    /** 8.50：距上一次 10921 心跳过了多少毫秒；从没收到过返回 -1。 */
+    public static long msSinceHb() {
+        long t = rvLastHbMs;
+        return t == 0 ? -1 : System.currentTimeMillis() - t;
+    }
+
     /** 8.36：仪表"静默撒手"判定——已经推过帧，但超过 ms 毫秒没收到任何 0x0072。 */
     public static boolean pullSilent(long ms) {
         if (rvSent <= 0) return false;
@@ -579,7 +596,8 @@ public final class Rig {
         framesPushed = 0; bytesPushed = 0; streaming = false;
         rvSent = 0; rvBytes = 0; rvCarCount = 0; rvCarUsed = 0; rvLastPullMs = 0;
         rvStartAt = System.currentTimeMillis(); rvWaitMsSum = 0; rvWaitN = 0; rvFreshReplies = 0; rvPaceAt = 0; rvTrim = 0;
-        rvDropped = 0; rvKey = 0; rvGaps = 0; rvQ.clear();
+        rvDropped = 0; rvDroppedIdle = 0; rvKey = 0; rvGaps = 0; rvQ.clear();
+        rvLastHbMs = 0;
         rvLastKeyMs = System.currentTimeMillis(); rvStaticRun = 0;
         cfgW = 0; cfgH = 0; cfgFps = 0;
 
@@ -748,6 +766,7 @@ public final class Rig {
                                             + (len > 0 && len <= 64 ? " body=" + Proto.hex(body) : ""));
                                 }
                                 if (port == 10921 && cmd == 0x0040) {          // REQ_HEARTBEAT
+                                    rvLastHbMs = System.currentTimeMillis();     // 8.50：记下心跳时刻，和拉帧一起比对
                                     byte[] hb = new byte[8];
                                     hb[0] = 0x41; hb[1] = 0x00; hb[2] = 0x00; hb[3] = 0x00;
                                     out.write(hb); out.flush();
@@ -1401,7 +1420,9 @@ public final class Rig {
         ctrlSock = null; dataSock = null; ctrlSs = null; dataSs = null;
         frames.clear();
         if (log != null) log.line("投屏已停止，本次共推给仪表 " + rvSent + " 帧（含重发关键帧）/ " + (rvBytes / 1024) + "KB"
-                + "（CarWith 原帧 " + rvCarCount + " / 关键帧 " + rvKey + " / 丢 " + rvDropped + " / 重同步 " + rvGaps + "）");
+                + "（CarWith 原帧 " + rvCarCount + " / 关键帧 " + rvKey + " / 丢 " + rvDropped
+                + (rvDroppedIdle > 0 ? "（另有 " + rvDroppedIdle + " 帧是仪表停拉后空灌丢弃，不算跟不上）" : "")
+                + " / 重同步 " + rvGaps + "）");
     }
 
     // ---------- 小工具 ----------
