@@ -400,7 +400,10 @@ public final class Rig {
         long waitStart = System.currentTimeMillis();
         // 8.57：自适应缓冲。180ms 以内的抖动不管；超过就按"每秒 30 帧"折成需要的帧数再加 8 帧余量。
         // 变大立刻生效（宁可慢一点也别断），变小交给 5 秒节奏块慢慢退，避免来回抖。
-        if (rvDepthAuto && rvLastReplyMs > 0) {
+        // 8.58：只在本会话已经真发过帧、且不是刚进 10920 头几帧时才测停顿。
+        // 8.57 的坑：19:08:44 仪表刚连上，rvLastReplyMs 还停在上一次会话的 19:08:21，
+        // 一算 26744ms 假停顿，直接把自动缓冲顶到 90 帧，整轮 3 秒延迟。
+        if (rvDepthAuto && rvSent > 0 && rvLastReplyMs > 0) {
             long gap = System.currentTimeMillis() - rvLastReplyMs;
             if (gap > rvStallMaxMs) rvStallMaxMs = gap;
             if (gap > 180) {
@@ -559,7 +562,7 @@ public final class Rig {
         try { if (dataSock != null) { dataSock.close(); n++; } } catch (Throwable ignored) { }
         try { if (pxcSock != null) { pxcSock.close(); n++; } } catch (Throwable ignored) { }
         ctrlSock = null; dataSock = null; pxcSock = null; pxcUp = false;
-        rvArmed = false; rvSent = 0; rvPulls = 0; rvLastPullMs = 0; rvLastHbMs = 0;
+        rvArmed = false; rvSent = 0; rvPulls = 0; rvLastPullMs = 0; rvLastHbMs = 0; rvLastReplyMs = 0;
         rvStartAt = System.currentTimeMillis(); rvPaceAt = 0; rvWaitMsSum = 0; rvWaitN = 0; rvFreshReplies = 0;
         rvQPeak = 0; rvQ.clear(); rvGaps = 0;
         if (log != null) log.line("· 半重连：已卸掉 " + n + " 条仪表会话（CarWith 取流不动），10930 会重新连一次");
@@ -667,6 +670,7 @@ public final class Rig {
         frames.clear();
         framesPushed = 0; bytesPushed = 0; streaming = false;
         rvSent = 0; rvBytes = 0; rvCarCount = 0; rvCarUsed = 0; rvLastPullMs = 0;
+        rvLastReplyMs = 0; rvIdleSent = 0;
         rvStartAt = System.currentTimeMillis(); rvWaitMsSum = 0; rvWaitN = 0; rvFreshReplies = 0; rvPaceAt = 0; rvTrim = 0;
         rvDropped = 0; rvDroppedIdle = 0; rvKey = 0; rvGaps = 0; rvQ.clear();
         rvDepthAutoV = 10; rvStallMaxMs = 0;
