@@ -27,13 +27,19 @@ public final class Transcode {
     private static Surface encSurface;
     private static volatile boolean ok = false, running = false;
     private static Thread drainThread;
-    private static int width = 1024, height = 608, fps = 30, bitrate = 4194304;
-    private static long fedFrames, outFrames, dropIn, lastIdrAt;
+    private static int width = 1024, height = 608, fps = 28, bitrate = 2621440;
+    private static long fedFrames, outFrames, dropIn, lastIdrAt, decOut, lastStatAt;
+    private static long statFed, statOut, statDec, statDrop;
     private static byte[] csdHead;
     private static Net.Log log;
     private static final MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
 
     public static boolean isOn() { return ok; }
+
+    private static String safeGet(MediaFormat f, String k) {
+        try { if (f.containsKey(k)) return String.valueOf(f.getInteger(k)); } catch (Throwable ignored) { }
+        return "?";
+    }
 
     public static String statusText() {
         if (!ok) return "转码未启动";
@@ -52,7 +58,14 @@ public final class Transcode {
                     android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             of.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
             of.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
-            of.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+            of.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+            // 8.54：第一版没指定 profile，编码器自己挑了个 High，仪表那边很可能掉进软件解码，
+            // 表现出来就是"我们队列一直满、它只肯拉 18~19fps"。官方包里是 Baseline，这里照抄。
+            try { of.setInteger(MediaFormat.KEY_PROFILE,
+                    android.media.MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline); } catch (Throwable ignored) { }
+            try { of.setInteger(MediaFormat.KEY_LEVEL,
+                    android.media.MediaCodecInfo.CodecProfileLevel.AVCLevel4); } catch (Throwable ignored) { }
+            try { of.setInteger("max-b-frames", 0); } catch (Throwable ignored) { }
             try {
                 of.setInteger(MediaFormat.KEY_BITRATE_MODE,
                         android.media.MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
@@ -67,13 +80,14 @@ public final class Transcode {
             dec.configure(dff, encSurface, null, 0);
             dec.start();
 
-            fedFrames = 0; outFrames = 0; dropIn = 0; csdHead = null;
+            fedFrames = 0; outFrames = 0; dropIn = 0; decOut = 0; csdHead = null;
+            statFed = 0; statOut = 0; statDec = 0; statDrop = 0; lastStatAt = System.currentTimeMillis();
             lastIdrAt = 0;
             ok = true; running = true;
             drainThread = new Thread(new Runnable() { @Override public void run() { drainLoop(); } }, "tx-drain");
             drainThread.start();
             if (log != null) log.line("· 推流模式=转码：已起解码器 + 编码器（" + width + "x" + height
-                    + " @" + fps + "，" + (bitrate / 1024) + "kbps CBR，每秒一个 IDR），零拷贝 Surface 通路");
+                    + " @" + fps + "，" + (bitrate / 1024) + "kbps CBR，Baseline，2 秒一个 IDR），零拷贝 Surface 通路");
             return true;
         } catch (Throwable t) {
             if (log != null) log.line("× 转码通路起不来（" + t.getClass().getSimpleName() + ":" + t.getMessage()
@@ -123,6 +137,7 @@ public final class Transcode {
             while (true) {
                 int i = dec.dequeueOutputBuffer(info, 0);
                 if (i >= 0) {
+                    decOut++;
                     dec.releaseOutputBuffer(i, true);   // true = 直接送到编码器那块 Surface
                 } else {
                     break;                              // INFO_TRY_AGAIN / FORMAT_CHANGED 都不需要额外处理
@@ -141,6 +156,14 @@ public final class Transcode {
                     b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
                     try { enc.setParameters(b); } catch (Throwable ignored) { }
                 }
+                if (log != null && now - lastStatAt >= 5000) {
+                    long dFed = fedFrames - statFed, dOut = outFrames - statOut,
+                            dDec = decOut - statDec, dDrop = dropIn - statDrop;
+                    log.line("   ⇄ 转码：5s 内 喂 " + dFed + " / 解出 " + dDec + " / 编出 " + dOut
+                            + " / 入口丢 " + dDrop + "（累计 " + fedFrames + "→" + outFrames + "）");
+                    statFed = fedFrames; statOut = outFrames; statDec = decOut; statDrop = dropIn;
+                    lastStatAt = now;
+                }
                 int i = enc.dequeueOutputBuffer(info, 2000);
                 if (i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     MediaFormat f = enc.getOutputFormat();
@@ -151,7 +174,11 @@ public final class Transcode {
                     if (b != null) { byte[] t = new byte[b.remaining()]; b.get(t); bo.write(t, 0, t.length); }
                     csdHead = bo.size() > 0 ? bo.toByteArray() : null;
                     if (log != null) log.line("· 转码输出参数集 " + (csdHead == null ? "无" : csdHead.length + "B")
+                            + " profile=" + safeGet(f, MediaFormat.KEY_PROFILE)
+                            + " level=" + safeGet(f, MediaFormat.KEY_LEVEL)
+                            + " " + safeGet(f, MediaFormat.KEY_WIDTH) + "x" + safeGet(f, MediaFormat.KEY_HEIGHT)
                             + "（关键帧前会自带，供仪表解码器初始化）");
+                    lastStatAt = System.currentTimeMillis();
                     continue;
                 }
                 if (i < 0) continue;
