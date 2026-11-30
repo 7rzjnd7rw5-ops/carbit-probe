@@ -1753,12 +1753,15 @@ public class MainActivity extends Activity implements Net.Log {
                         line("");
                         line("· ⚠ 仪表停拉 " + (Rig.msSincePull() / 1000) + " 秒（心跳 "
                                 + (hb < 0 ? "从未收到" : "已停 " + (hb / 1000) + " 秒") + "，TCP 未断）"
-                                + "→ 先观测 15 秒不重连，看它会不会自己回来");
+                                + "→ 先半重连再观测 15 秒");
+                        // 8.51：不等 15 秒空耗。先只卸仪表侧会话（10930/10922/10921/10920），
+                        // CarWith 取流和编码器保持不动，让仪表看到一条全新的 10930 再握手。
+                        try { if (rig != null) rig.rearmSession(); } catch (Throwable ignored) { }
                     } else {
                         long waited = (System.currentTimeMillis() - silentObserveAt) / 1000;
                         if (!Rig.pullSilent(5000)) {
                             silentObserving = false;
-                            line("· √ 仪表自己回来了（空等 " + waited + " 秒后重新拉帧）——它只是短暂停摆，没重连");
+                            line("· √ 仪表自己回来了（半重连后 " + waited + " 秒重新拉帧）——没重启取流，直接续上");
                         } else if (waited >= 15) {
                             silentObserving = false;
                             if (silentFixes >= 3) {
@@ -1771,7 +1774,7 @@ public class MainActivity extends Activity implements Net.Log {
                                 silentFixes++;
                                 silentRebooting = true;
                                 long hb = Rig.msSinceHb();
-                                line("· ⚠ 观测满 15 秒，仪表一句都没说"
+                                line("· ⚠ 半重连后观测满 15 秒，仪表仍不拉帧"
                                         + (hb < 0 ? "（心跳从未收到）" : "（心跳已停 " + (hb / 1000) + " 秒）")
                                         + "→ 判定它真撒手，全量重连第 " + silentFixes + " 次");
                                 doStopAll();

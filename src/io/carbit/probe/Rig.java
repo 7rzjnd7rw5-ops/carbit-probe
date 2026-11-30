@@ -263,7 +263,7 @@ public final class Rig {
                 if (oldest != null) { if (idleDrop) rvDroppedIdle++; else { rvDropped++; rvKeyDropped++; } }
             }
             if (!rvQ.offer(p)) { if (idleDrop) rvDroppedIdle++; else rvDropped++; }
-            if (rvDropped == 1 || rvDropped % 300 == 0) {
+            if (rvDropped > 0 && (rvDropped == 1 || rvDropped % 300 == 0)) {
                 Net.Log lg = slog;
                 if (lg != null) lg.line("   × 推得跟不上：按最旧 P 帧滑出（保护关键帧，累计丢 " + rvDropped
                         + " 帧，其中被迫丢关键帧 " + rvKeyDropped + " 次）");
@@ -491,6 +491,29 @@ public final class Rig {
             case 6: return "6 voge 包名+pubkey/encHUID 空";
             default: return String.valueOf(v);
         }
+    }
+
+    /**
+     * 8.51：半重连——只卸掉和仪表之间的所有会话（10930 主控 + 10922/10921/10920 反连），
+     * CarWith 取流、编码器、预览全部不动。
+     * 依据：18:12 观测窗口里仪表连了三次，每次都是 CONNECT → 拿到 0x10011 就没了下文；
+     * 而 18:10:48 那次能走完 0x20000/0x10450/0x103E0，区别就在于 10930 是刚连的新连接。
+     * 所以把旧连接全掐了、让 10930 重连一次，仪表就会把整套握手重走一遍。
+     */
+    public void rearmSession() {
+        int n = 0;
+        synchronized (rvsSocks) {
+            for (Socket s : rvsSocks) { try { s.close(); n++; } catch (Throwable ignored) { } }
+            rvsSocks.clear();
+        }
+        try { if (ctrlSock != null) { ctrlSock.close(); n++; } } catch (Throwable ignored) { }
+        try { if (dataSock != null) { dataSock.close(); n++; } } catch (Throwable ignored) { }
+        try { if (pxcSock != null) { pxcSock.close(); n++; } } catch (Throwable ignored) { }
+        ctrlSock = null; dataSock = null; pxcSock = null; pxcUp = false;
+        rvArmed = false; rvSent = 0; rvPulls = 0; rvLastPullMs = 0; rvLastHbMs = 0;
+        rvStartAt = System.currentTimeMillis(); rvPaceAt = 0; rvWaitMsSum = 0; rvWaitN = 0; rvFreshReplies = 0;
+        rvQPeak = 0; rvQ.clear(); rvGaps = 0;
+        if (log != null) log.line("· 半重连：已卸掉 " + n + " 条仪表会话（CarWith 取流不动），10930 会重新连一次");
     }
 
     /** 只掐当前这一轮 PXC 会话，逼仪表重连，用下一轮的变体再试。 */
@@ -1103,6 +1126,19 @@ public final class Rig {
                             + rsaPubKey().length() + "B encHUID=" + rsaEncHuid().length() + "B");
                     log.line("[PXC反连] 0x10011 全文: " + new String(info, java.nio.charset.StandardCharsets.UTF_8));
                     log.line("[PXC反连] 连接已建立并保持，等仪表自己开 RV 通道（0x40000 → MIRROR_START 0x30020）");
+                    // 8.51：18:12 那三次重连全都止步在 0x10011 —— 仪表没再发 0x20000，我们也就一直没发过 APPSTATUS。
+                    // 官方大概率是不等对方、回完手机信息就把前台状态推过去。这里补一刀：800ms 内没等到 0x20000 就主动发。
+                    final Socket cs = c;
+                    final java.io.OutputStream co = out;
+                    new Thread(new Runnable() { @Override public void run() {
+                        try { Thread.sleep(800); } catch (Throwable ignored) { }
+                        if (cs.isClosed() || !running) return;
+                        if (p2cSession) return;                      // 仪表自己开过控制通道了，不用补
+                        try {
+                            sendPxc(co, 0x00020020, APPSTATUS_JSON.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                            log.line("[PXC反连] 0x10011 之后 800ms 没等到 0x20000 → 主动补发 0x20020 APPSTATUS");
+                        } catch (Throwable t) { }
+                    } }, "pxc-appstatus").start();
                 } else if (cmd == 0x00030020) { // R2A_MIRROR_START
                     int w = body.length >= 4 ? le32(body, 0) : 0;
                     int ctl = body.length >= 8 ? le32(body, 4) : 0;
