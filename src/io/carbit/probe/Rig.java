@@ -71,7 +71,9 @@ public final class Rig {
     private static volatile long rvCarMs;
     /** 待推队列：仪表按 0x0072 一帧一帧拉。8.33 起容量 90（约 3 秒），够吃掉仪表几百毫秒的停顿；
      *  20 帧只有 0.67 秒，18:11 那次就是被 715ms 的停拉顶爆，然后一路恶性循环。 */
-    private static final ArrayBlockingQueue<byte[]> rvQ = new ArrayBlockingQueue<byte[]>(90);
+    /** 8.49：90 格在 30fps 下等于 3 秒延迟，积压藏在队列里看不出来。压到 6 格（≈200ms），
+     *  再配 serve 前的最旧帧修剪，延迟基本恒定在 1~2 帧。 */
+    private static final ArrayBlockingQueue<byte[]> rvQ = new ArrayBlockingQueue<byte[]>(6);
     /** 队列峰值：仪表拉得比 CarWith 出得慢时，这个数就是"凭空多出来的延迟帧数" */
     private static volatile int rvQPeak = 0;
     /** 最近一个完整关键帧：仪表拉取时队列恰好空掉，就把这个 IDR 再发一次，避免"什么都不发→仪表停在 logo" */
@@ -87,6 +89,8 @@ public final class Rig {
     /** 8.48：照官方 repeat-previous-frame-after=100000µs → 没新帧最多等 100ms 就重复上一帧（10fps 地板）。 */
     static final long RV_REPEAT_AFTER_MS = 100L;
     private static long rvWaitMsSum, rvWaitN, rvFreshReplies, rvPaceAt, rvStartAt;
+    /** 8.49：为压延迟主动修剪掉的旧帧数（不等于"推得跟不上"的丢弃）。 */
+    private static int rvTrim;
     private static int rvDropped, rvKey, rvGaps, rvKeyDropped;   // 丢弃帧数 / 关键帧数 / 断流重同步次数 / 被丢掉的关键帧数
     private static long rvLastKeyMs, rvLastSize, rvStaticRun;
     private static volatile byte[] rvSpsPps;
@@ -341,6 +345,19 @@ public final class Rig {
         // 官方 MediaFormat 里是 frame-rate=36 + repeat-previous-frame-after=100000µs，
         // 也就是"有帧就发，没帧最多等 100ms（=10fps 地板）再重复上一帧"。
         // 我们拿不到 CarWith 的编码器参数，就在回帧这一层复刻同样的节奏：等新帧最多 100ms。
+        // 8.49：取帧前先修剪积压——队列里超过 3 帧就先扔掉最旧的 P 帧，只留 2 帧，
+        // 保证"马上要发的那帧"最多只落后 2 帧（30fps ≈ 66ms），不会悄悄攒成秒级延迟。
+        if (rvQ.size() > 3) {
+            java.util.Iterator<byte[]> it = rvQ.iterator();
+            while (rvQ.size() > 2 && it.hasNext()) {
+                byte[] cand = it.next();
+                if (!isKeyFrame(cand)) { try { it.remove(); rvTrim++; } catch (Throwable ignored) { } }
+            }
+            if (rvTrim == 1 || rvTrim % 300 == 0) {
+                Net.Log lg = slog;
+                if (lg != null) lg.line("   [10920] 积压修剪：队列>3 帧，主动丢掉旧 P 帧保低延迟（累计修 " + rvTrim + " 帧）");
+            }
+        }
         long waitStart = System.currentTimeMillis();
         try { car = rvQ.poll(RV_REPEAT_AFTER_MS, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Throwable ignored) { }
         rvWaitMsSum += System.currentTimeMillis() - waitStart; rvWaitN++;
@@ -561,7 +578,7 @@ public final class Rig {
         frames.clear();
         framesPushed = 0; bytesPushed = 0; streaming = false;
         rvSent = 0; rvBytes = 0; rvCarCount = 0; rvCarUsed = 0; rvLastPullMs = 0;
-        rvStartAt = System.currentTimeMillis(); rvWaitMsSum = 0; rvWaitN = 0; rvFreshReplies = 0; rvPaceAt = 0;
+        rvStartAt = System.currentTimeMillis(); rvWaitMsSum = 0; rvWaitN = 0; rvFreshReplies = 0; rvPaceAt = 0; rvTrim = 0;
         rvDropped = 0; rvKey = 0; rvGaps = 0; rvQ.clear();
         rvLastKeyMs = System.currentTimeMillis(); rvStaticRun = 0;
         cfgW = 0; cfgH = 0; cfgFps = 0;
