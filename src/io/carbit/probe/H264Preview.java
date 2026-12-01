@@ -214,18 +214,28 @@ public class H264Preview {
         }
         if (sps != null && pps != null) {
             int[] wh = parseSps(sps);
-            if (wh != null && Math.abs(wh[0] - 1024) <= 96 && Math.abs(wh[1] - 608) <= 96) {
+            // 8.68：以前只认「离 1024x608 不超过 96px」的尺寸，换成 800x480 的 250GT 直接被判
+            // 「与 CarWith 出流不符」，于是预览和触控都按错的尺寸算——点哪都不准。现在只要尺寸合理就采信。
+            if (wh != null && wh[0] >= 320 && wh[1] >= 240 && wh[0] <= 4096 && wh[1] <= 4096) {
                 width = wh[0]; height = wh[1];
-                if (!csdLogged) { csdLogged = true; log("SPS 解析 " + width + "x" + height + "（预览按此尺寸配置解码器）"); }
+                LAST_W = width; LAST_H = height;
+                if (!csdLogged) { csdLogged = true; log("SPS 解析 " + width + "x" + height + "（预览/触控按此尺寸算）"); }
             } else if (!csdLogged) {
                 csdLogged = true;
-                log("⚠ SPS 解析结果 " + (wh == null ? "失败" : (wh[0] + "x" + wh[1]))
-                        + " 与 CarWith 出流不符，按 1024x608 配置（只报这一次）");
+                log("⚠ SPS 解析失败 → 按 " + width + "x" + height + " 配置（触控可能偏，日志会写实际值）");
             }
             return true;
         }
         return false;
     }
+
+    /** 8.68：CarWith 实际出流的尺寸（SPS 解出来的）。触控坐标必须按它换算，不能按仪表要的尺寸。 */
+    public static volatile int LAST_W = 0, LAST_H = 0;
+
+    public static int videoW(int fallback) { return LAST_W > 0 ? LAST_W : fallback; }
+
+    public static int videoH(int fallback) { return LAST_H > 0 ? LAST_H : fallback; }
+
 
     private int findStart(byte[] b, int from) {
         for (int i = from; i + 2 < b.length; i++) if (startCodeLen(b, i) > 0) return i;

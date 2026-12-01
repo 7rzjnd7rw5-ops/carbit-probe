@@ -570,7 +570,7 @@ public class MainActivity extends Activity implements Net.Log {
             @Override public boolean onTouch(View v, MotionEvent e) {
                 if (fakeHu == null || !fakeHu.isRunning()) return false;
                 int[] pt = FakeHu.mapToVideo(e.getX(), e.getY(),
-                        v.getWidth(), v.getHeight(), FakeHu.targetW, FakeHu.targetH);
+                        v.getWidth(), v.getHeight(), touchW(), touchH());
                 // 无障碍已开启 → 走系统级注入（能打进系统输入法窗口，键盘字母才点得动）；
                 // 没开 → 退回老路（CarLife 触控通道，只能打进 CarWith 自己的窗口）。
                 if (TouchBridgeService.ready()) {
@@ -1004,6 +1004,31 @@ public class MainActivity extends Activity implements Net.Log {
         adoptIntoBox(silentModeBtn, btnBox);
         adoptIntoBox(bufDepthBtn, btnBox);
         adoptIntoBox(txModeBtn, btnBox);
+
+        // 8.68：假车机（单机取流）也收进设置页，主界面不再需要专门为它留位置
+        final Button fakeHuBtn = new Button(this);
+        fakeHuBtn.setAllCaps(false);
+        fakeHuBtn.setText("假车机（单机取流）");
+        fakeHuBtn.setTextSize(13);
+        fakeHuBtn.setGravity(Gravity.CENTER);
+        fakeHuBtn.setTextColor(0xFFCFE7FF);
+        fakeHuBtn.setBackground(roundBg(0xFF1B2430, 10, 0xFF2E3D4C));
+        fakeHuBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (fakeHu != null && fakeHu.isRunning()) {
+                    line("· 假车机已在跑（取流 " + fakeHu.getVideoBytes() + "B / " + fakeHu.getVideoFrames() + " 帧）");
+                    setRun("假车机已在跑", C_OK);
+                    return;
+                }
+                doFakeHu();
+                setRun("假车机启动中…", C_RUN);
+            }
+        });
+        LinearLayout.LayoutParams fhLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+        fhLp.topMargin = dp(6);
+        btnBox.addView(fakeHuBtn, fhLp);
+
         panel.addView(btnBox);
         if (chipRow != null) chipRow.setVisibility(View.GONE);
 
@@ -1019,10 +1044,11 @@ public class MainActivity extends Activity implements Net.Log {
         panel.addView(vendorRow);
         buildVendorChips();
 
-        panel.addView(iconRow(new int[]{IconBtn.LOOP, IconBtn.GEAR},
-                new String[]{"检查更新", "NAS 设置"},
+        // 8.68：这里原来还有一个「检查更新」，和主界面 row2 的「更新」重复（同一个 doUpdate）。
+        // 只保留主界面那一个，这里剩 NAS 设置。
+        panel.addView(iconRow(new int[]{IconBtn.GEAR},
+                new String[]{"NAS 设置"},
                 new View.OnClickListener[]{
-                        new View.OnClickListener() { @Override public void onClick(View v) { doUpdate(); } },
                         new View.OnClickListener() { @Override public void onClick(View v) { nasSettings(); } }
                 }));
 
@@ -2302,9 +2328,14 @@ public class MainActivity extends Activity implements Net.Log {
      * 8.65 修正：CarLife 触控通道吃的是「画面坐标」（视频像素 0..targetW/0..targetH），
      * 必须原样送，套屏幕映射会全部越界 → 仪表那端什么都点不到。只做夹紧，不再缩放。
      */
-    private int cx(int v) { return v < 0 ? 0 : (v > FakeHu.targetW - 1 ? FakeHu.targetW - 1 : v); }
+    /** 8.68：触控坐标系 = CarWith 实际出流尺寸（SPS 解出来的），没有才退回仪表要的尺寸。 */
+    private int touchW() { return H264Preview.videoW(FakeHu.targetW); }
 
-    private int cy(int v) { return v < 0 ? 0 : (v > FakeHu.targetH - 1 ? FakeHu.targetH - 1 : v); }
+    private int touchH() { return H264Preview.videoH(FakeHu.targetH); }
+
+    private int cx(int v) { return v < 0 ? 0 : (v > touchW() - 1 ? touchW() - 1 : v); }
+
+    private int cy(int v) { return v < 0 ? 0 : (v > touchH() - 1 ? touchH() - 1 : v); }
 
     private int mapX_old(int v) { return Math.round(mapSx(v)); }
 
