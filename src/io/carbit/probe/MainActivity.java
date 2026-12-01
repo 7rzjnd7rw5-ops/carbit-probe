@@ -508,6 +508,9 @@ public class MainActivity extends Activity implements Net.Log {
                 pvSpaceChip.setText("坐标:" + SPACE_NAMES[touchSpace]);
                 line("· 触控坐标空间 → " + SPACE_NAMES[touchSpace]
                         + "（屏幕 " + screenW() + "x" + screenH() + " / 画面 " + FakeHu.targetW + "x" + FakeHu.targetH + "）");
+                if (!TouchBridgeService.ready()) {
+                    line("  （无障碍没开：这一档只影响系统注入，CarLife 通道始终按画面坐标原样送，不受影响）");
+                }
             }
         });
         FrameLayout.LayoutParams spaceLp = new FrameLayout.LayoutParams(
@@ -661,7 +664,7 @@ public class MainActivity extends Activity implements Net.Log {
                             lastTouchLogAt = System.currentTimeMillis();
                             line("· 触控(CarLife通道) 点 画面(" + ux + "," + uy + ") 屏 "
                                     + v.getWidth() + "x" + v.getHeight() + " → " + FakeHu.targetW + "x" + FakeHu.targetH
-                                    + "  [" + TOUCH_NAMES[touchMode] + " / 坐标" + SPACE_NAMES[touchSpace] + "]");
+                                    + "  [" + TOUCH_NAMES[touchMode] + " / CarLife画面坐标·不缩放]");
                         }
                         fh.sendTouch(FakeHu.TOUCH_DOWN, ux, uy);
                         if (touchMode == 3) { line("· 仅按下：没发抬起（画面 " + ux + "," + uy + "）"); return true; }
@@ -2158,8 +2161,15 @@ public class MainActivity extends Activity implements Net.Log {
     private float dragFromX, dragFromY;
     private long dragLastSendAt;
 
-    private int cx(int v) { return Math.round(mapSx(v)); }
-    private int cy(int v) { return Math.round(mapSy(v)); }
+    /**
+     * 8.65 修正：CarLife 触控通道吃的是「画面坐标」（视频像素 0..targetW/0..targetH），
+     * 必须原样送，套屏幕映射会全部越界 → 仪表那端什么都点不到。只做夹紧，不再缩放。
+     */
+    private int cx(int v) { return v < 0 ? 0 : (v > FakeHu.targetW - 1 ? FakeHu.targetW - 1 : v); }
+
+    private int cy(int v) { return v < 0 ? 0 : (v > FakeHu.targetH - 1 ? FakeHu.targetH - 1 : v); }
+
+    private int mapX_old(int v) { return Math.round(mapSx(v)); }
 
     /**
      * 画面像素 → 注入/触控用的屏幕像素。三种坐标系：
