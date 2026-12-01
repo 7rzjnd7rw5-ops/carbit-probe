@@ -582,7 +582,9 @@ public class MainActivity extends Activity implements Net.Log {
         pvWrap.setOnTouchListener(new View.OnTouchListener() {
             @Override public boolean onTouch(View v, MotionEvent e) {
                 if (fakeHu == null || !fakeHu.isRunning()) return false;
-                syncPreviewRatio();
+                // 8.81：只在按下那一刻同步预览比例。原来每个 MOVE 都调一次，setRatio 会 requestLayout，
+                // 布局在主线程重排的瞬间 Android 会把后续 MOVE 变成 CANCEL —— 用户手感就是"滑不动"。
+                if (e.getActionMasked() == MotionEvent.ACTION_DOWN) syncPreviewRatio();
                 int[] pt = FakeHu.mapToVideo(e.getX(), e.getY(),
                         v.getWidth(), v.getHeight(), touchW(), touchH());
                 // 无障碍已开启 → 走系统级注入（能打进系统输入法窗口，键盘字母才点得动）；
@@ -639,16 +641,23 @@ public class MainActivity extends Activity implements Net.Log {
                         return true;
                     case MotionEvent.ACTION_MOVE:
                         // 位移超 14px 才算拖动：这时补发 DOWN(起点)，之后每 20ms 一帧带真实起点的 MOVE
-                        if (!dragging && (Math.abs(pt[0] - dragFromX) > 14 || Math.abs(pt[1] - dragFromY) > 14)) {
+                        if (!dragging && (Math.abs(pt[0] - dragFromX) > 8 || Math.abs(pt[1] - dragFromY) > 8)) {
                             dragging = true;
                             dragLastSendAt = nowMs;
                             fakeHu.sendTouch(FakeHu.TOUCH_DOWN, cx((int) dragFromX), cy((int) dragFromY));
+                            dragMoveCount = 0;
                             line("· 开始拖动 起点(" + (int) dragFromX + "," + (int) dragFromY + ")");
                         }
                         if (dragging) {
                             if (nowMs - dragLastSendAt >= 20) {
                                 dragLastSendAt = nowMs;
-                                fakeHu.sendDragMove(cx((int) dragFromX), cy((int) dragFromY), cx(pt[0]), cy(pt[1]));
+                                // 8.81：中间帧改用和点击完全同一套 2 字段 MOVE 包（field1=x field2=y）。
+                                // 原来走的是带 (fromX,fromY) 4 字段的 sendDragMove，CarWith 收到后并不当成滑动。
+                                fakeHu.sendTouch(FakeHu.TOUCH_MOVE, cx(pt[0]), cy(pt[1]));
+                                if (dragMoveCount < 3 || dragMoveCount % 20 == 0) {
+                                    line("· 拖动中 #" + dragMoveCount + " (" + cx(pt[0]) + "," + cy(pt[1]) + ")");
+                                }
+                                dragMoveCount++;
                             }
                             return true;
                         }
@@ -659,9 +668,10 @@ public class MainActivity extends Activity implements Net.Log {
                         // 拖动收尾：发最后一帧 MOVE + UP(终点)，然后不再走"点击"逻辑，否则会多点一下
                         if (dragging) {
                             dragging = false;
-                            fakeHu.sendDragMove(cx((int) dragFromX), cy((int) dragFromY), cx(pt[0]), cy(pt[1]));
+                            fakeHu.sendTouch(FakeHu.TOUCH_MOVE, cx(pt[0]), cy(pt[1]));
                             fakeHu.sendTouch(FakeHu.TOUCH_UP, cx(pt[0]), cy(pt[1]));
-                            line("· 拖动结束 终点(" + pt[0] + "," + pt[1] + ")");
+                            line("· 拖动结束 终点(" + pt[0] + "," + pt[1] + ") 中间移动 " + dragMoveCount + " 帧"
+                                    + (e.getActionMasked() == MotionEvent.ACTION_CANCEL ? "（被系统 CANCEL 收尾）" : ""));
                             return true;
                         }
                         // 长按 1.5 秒 = 切换"只发按下"模式：用来判断键盘是被"抬指"收起的，还是根本没收到我们
@@ -2371,6 +2381,8 @@ public class MainActivity extends Activity implements Net.Log {
     private long touchDownAt;
     // 拖动（滑动手势）：DOWN 只在真正判定为拖动时才补发，起点/当前点分开送
     private boolean dragging;
+    /** 8.81：本次拖动已经发了多少帧中间 MOVE（用来诊断"滑不动"） */
+    private int dragMoveCount;
     private float dragFromX, dragFromY;
     private long dragLastSendAt;
 
