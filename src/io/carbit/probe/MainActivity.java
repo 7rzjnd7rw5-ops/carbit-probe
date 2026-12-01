@@ -1069,10 +1069,52 @@ public class MainActivity extends Activity implements Net.Log {
         btnBox.addView(audioBtn, aLp);
 
 
-        // 8.68：假车机（单机取流）也收进设置页，主界面不再需要专门为它留位置
+        // 8.93：按钮从「假车机（单机取流）」改成「诱骗车机连接」——
+        // 上面选哪一家手机端车机，我们就只诱骗那一家（不再固定先试小米 CarWith）。
+        FakeHu.SOURCE = FakeHu.loadSource(MainActivity.this);
+        panel.addView(panelSectionTitle("诱骗目标（手机端车机）"));
+        final TextView srcTip = new TextView(this);
+        srcTip.setTextColor(Color.parseColor("#9AA4B2"));
+        srcTip.setTextSize(11.5f);
+        srcTip.setText("当前：" + FakeHu.sourceName(FakeHu.SOURCE));
+        srcTip.setPadding(0, dp(2), 0, dp(6));
+        panel.addView(srcTip);
+
+        final LinearLayout srcRow = new LinearLayout(this);
+        srcRow.setOrientation(LinearLayout.HORIZONTAL);
+        final java.util.List<Button> srcChips = new java.util.ArrayList<Button>();
+        for (int i = 0; i <= FakeHu.SRC_OPPO; i++) {
+            final int idx = i;
+            Button chip = new Button(this);
+            chip.setAllCaps(false);
+            chip.setText(FakeHu.sourceName(i));
+            chip.setTextSize(11);
+            chip.setTextColor(0xFFCFE7FF);
+            chip.setBackground(roundBg(0xFF1B2430, 10, 0xFF2E3D4C));
+            chip.setPadding(dp(4), 0, dp(4), 0);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    FakeHu.saveSource(MainActivity.this, idx);
+                    srcTip.setText("当前：" + FakeHu.sourceName(idx));
+                    for (int k = 0; k < srcChips.size(); k++) {
+                        srcChips.get(k).setBackground(roundBg(
+                                k == idx ? 0xFF1D3B57 : 0xFF1B2430, 10,
+                                k == idx ? 0xFF3C7FB0 : 0xFF2E3D4C));
+                    }
+                    line("· 诱骗目标改为 " + FakeHu.sourceName(idx) + "，下次点按钮只拉它");
+                }
+            });
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0,
+                    dp(34), 1f / (FakeHu.SRC_OPPO + 1));
+            clp.rightMargin = dp(3);
+            srcRow.addView(chip, clp);
+            srcChips.add(chip);
+        }
+        panel.addView(srcRow);
+
         final Button fakeHuBtn = new Button(this);
         fakeHuBtn.setAllCaps(false);
-        fakeHuBtn.setText("假车机（单机取流）");
+        fakeHuBtn.setText("诱骗车机连接（目标：" + FakeHu.sourceName(FakeHu.SOURCE) + "）");
         fakeHuBtn.setTextSize(13);
         fakeHuBtn.setGravity(Gravity.CENTER);
         fakeHuBtn.setTextColor(0xFFCFE7FF);
@@ -1080,12 +1122,14 @@ public class MainActivity extends Activity implements Net.Log {
         fakeHuBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (fakeHu != null && fakeHu.isRunning()) {
-                    line("· 假车机已在跑（取流 " + fakeHu.getVideoBytes() + "B / " + fakeHu.getVideoFrames() + " 帧）");
-                    setRun("假车机已在跑", C_OK);
+                    line("· 诱骗已在跑（目标 " + FakeHu.sourceName(FakeHu.SOURCE) + "，取流 "
+                            + fakeHu.getVideoBytes() + "B / " + fakeHu.getVideoFrames() + " 帧）");
+                    setRun("诱骗已在跑", C_OK);
                     return;
                 }
+                fakeHuBtn.setText("诱骗车机连接（目标：" + FakeHu.sourceName(FakeHu.SOURCE) + "）");
                 doFakeHu();
-                setRun("假车机启动中…", C_RUN);
+                setRun("诱骗启动中 · " + FakeHu.sourceName(FakeHu.SOURCE), C_RUN);
             }
         });
         LinearLayout.LayoutParams fhLp = new LinearLayout.LayoutParams(
@@ -1676,7 +1720,7 @@ public class MainActivity extends Activity implements Net.Log {
             }
         }
         line("");
-        line("=== 开始投屏（假车机取流 → 投给仪表） ===");
+        line("=== 开始投屏（诱骗 " + FakeHu.sourceName(FakeHu.SOURCE) + " 取流 → 投给仪表） ===");
         wasStreaming = true;
         // 8.23：投屏期间禁止自动息屏/自动锁屏。灭屏会让 CarWith 的 MediaProjection 被系统停掉，
         // 后面的 10920/10921 全断，靠解锁重连只是补救，不如一开始就别让它灭。

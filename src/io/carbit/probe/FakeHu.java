@@ -310,7 +310,7 @@ public class FakeHu {
     public int getVideoFrames() { return videoFrames; }
 
     public void start(final Context c, Sink s) {
-        if (running) { log("假车机已在运行"); return; }
+        if (running) { log("诱骗已在运行"); return; }
         ctx = c; sink = s; current = this; running = true;
         MediaAudio.setSink(new MediaAudio.Sink() { @Override public void log(String x) { s.log(x); } });
         new Thread(new Runnable() { @Override public void run() { loop(); } }, "fakehu").start();
@@ -318,7 +318,7 @@ public class FakeHu {
 
     private void loop() {
         try {
-            log("== 假车机启动：先拉起 CarWith 的 CarLife USB/ADB 入口");
+            log("== 诱骗车机连接：目标 " + sourceName(SOURCE) + "，先用 CarLife 车机端协议拉起它");
             pullUp();
             Thread.sleep(800);
 
@@ -326,7 +326,7 @@ public class FakeHu {
             cmd = connectWithRetry(P_CMD, 45, 150);
             if (cmd == null) {
                 // 8.66：第一次没等到，再拉一次 CarWith 再等一轮，别一口气干等两分钟
-                log("· 7240 第一轮没等到（约 25 秒），再拉一次 CarWith 继续等");
+                log("· 7240 第一轮没等到（约 25 秒），再拉一次 " + sourceName(SOURCE) + " 继续等");
                 pullUp();
                 cmd = connectWithRetry(P_CMD, 45, 150);
             }
@@ -397,26 +397,93 @@ public class FakeHu {
      * 全部落在 0.0.0.0，本机回环就能连，跟 CarWith 的位置一模一样 —— 所以只要能把它拉起来就成。
      * 这里按优先级挨个试，第一个能起来就用。
      */
-    private static final String[][] PULL_UP_CANDIDATES = {
-            // 小米 CarWith（魔改成连本机回环，最省事）
-            {"com.miui.carlink", "com.miui.carlink.castfwk.usb.CarlifeAdbActivity"},
-            // 百度 CarLife 手机端（通用）
-            {"com.baidu.carlife", "com.baidu.carlife.CarlifeActivity"},
-            {"com.baidu.carlife", "com.baidu.che.codriver.ui.MainActivity"},
-            // vivo Jovi 智能车载 / 车联
-            {"com.vivo.car.networking", "com.vivo.car.networking.ui.MainActivity"},
-            {"com.vivo.carlink", "com.vivo.carlink.ui.MainActivity"},
+    /**
+     * 8.93：诱骗目标 = 用户选的那一家手机端车机。
+     * 以前只有一张"小米优先"的候选表，不管你手机上装的是谁的，一律先试 CarWith，
+     * 选错了就得靠 ActivityNotFound 一个个撞。现在按目标直接取对应那家的入口，不再乱试。
+     */
+    public static final int SRC_AUTO = 0, SRC_MI = 1, SRC_BAIDU = 2, SRC_VIVO = 3, SRC_OPPO = 4;
+    public static volatile int SOURCE = SRC_AUTO;
+
+    public static String sourceName(int s) {
+        switch (s) {
+            case SRC_MI: return "小米 CarWith";
+            case SRC_BAIDU: return "百度 CarLife+";
+            case SRC_VIVO: return "vivo 智能车载";
+            case SRC_OPPO: return "OPPO Car+";
+            default: return "自动（装载哪个诱骗哪个）";
+        }
+    }
+
+    /** 每家手机端车机的入口组件（包名/Activity），按优先级排。 */
+    private static final String[][][] SOURCE_CANDIDATES = {
+            // 0 自动：全都试（顺序 = 小米 → 百度 → vivo → OPPO）
+            {
+                    {"com.miui.carlink", "com.miui.carlink.castfwk.usb.CarlifeAdbActivity"},
+                    {"com.baidu.carlife", "com.baidu.carlife.CarlifeActivity"},
+                    {"com.baidu.carlife", "com.baidu.che.codriver.ui.MainActivity"},
+                    {"com.vivo.car.networking", "com.vivo.car.networking.ui.MainActivity"},
+                    {"com.vivo.carlink", "com.vivo.carlink.ui.MainActivity"},
+                    {"com.oplus.ocs.carlink", "com.oplus.ocs.carlink.ui.MainActivity"},
+                    {"com.coloros.ocs.carlink", "com.coloros.ocs.carlink.ui.MainActivity"},
+            },
+            // 1 小米 CarWith
+            {
+                    {"com.miui.carlink", "com.miui.carlink.castfwk.usb.CarlifeAdbActivity"},
+                    {"com.miui.carlink", ""},
+            },
+            // 2 百度 CarLife+
+            {
+                    {"com.baidu.carlife", "com.baidu.carlife.CarlifeActivity"},
+                    {"com.baidu.carlife", "com.baidu.che.codriver.ui.MainActivity"},
+                    {"com.baidu.carlife", ""},
+            },
+            // 3 vivo 智能车载
+            {
+                    {"com.vivo.car.networking", "com.vivo.car.networking.ui.MainActivity"},
+                    {"com.vivo.carlink", "com.vivo.carlink.ui.MainActivity"},
+                    {"com.vivo.car.networking", ""},
+                    {"com.vivo.carlink", ""},
+            },
+            // 4 OPPO Car+
+            {
+                    {"com.oplus.ocs.carlink", "com.oplus.ocs.carlink.ui.MainActivity"},
+                    {"com.coloros.ocs.carlink", "com.coloros.ocs.carlink.ui.MainActivity"},
+                    {"com.oplus.ocs.carlink", ""},
+                    {"com.coloros.ocs.carlink", ""},
+                    {"com.heytap.carlink", ""},
+            },
     };
 
+    private static String[][] candidates() {
+        int idx = SOURCE;
+        if (idx < 0 || idx >= SOURCE_CANDIDATES.length) idx = SRC_AUTO;
+        return SOURCE_CANDIDATES[idx];
+    }
+
+    public static int loadSource(Context c) {
+        try {
+            return c.getSharedPreferences("carbit", 0).getInt("hu_source", SRC_AUTO);
+        } catch (Throwable t) { return SRC_AUTO; }
+    }
+
+    public static void saveSource(Context c, int v) {
+        SOURCE = v;
+        try { c.getSharedPreferences("carbit", 0).edit().putInt("hu_source", v).apply(); } catch (Throwable ignored) { }
+    }
+
     private void pullUp() {
+        String[][] list = candidates();
+        log("诱骗目标：" + sourceName(SOURCE) + "（" + list.length + " 个入口候选）");
         // 已经起了就不用再拉
-        for (String[] c : PULL_UP_CANDIDATES) {
+        for (String[] c : list) {
             if (isRunningPkg(c[0])) {
                 log("· 手机端 " + c[0] + " 已在运行，不再拉起");
                 return;
             }
         }
-        for (String[] c : PULL_UP_CANDIDATES) {
+        for (String[] c : list) {
+            if (c[1] == null || c[1].isEmpty()) continue;
             try {
                 Intent it = new Intent();
                 it.setComponent(new ComponentName(c[0], c[1]));
@@ -428,8 +495,8 @@ public class FakeHu {
                 log("· " + c[0] + "/" + c[1] + " 起不来：" + t.getClass().getSimpleName());
             }
         }
-        // 全部组件名都不对，就按包名要启动页
-        for (String[] c : PULL_UP_CANDIDATES) {
+        // 组件名都不对，就按包名要启动页
+        for (String[] c : list) {
             try {
                 Intent li = ctx.getPackageManager().getLaunchIntentForPackage(c[0]);
                 if (li == null) continue;
@@ -439,7 +506,7 @@ public class FakeHu {
                 return;
             } catch (Throwable ignored) { }
         }
-        log("× 没找到可拉起的手机端 CarLife（小米 CarWith / 百度 CarLife / vivo 车联都不在）");
+        log("× 没找到可拉起的手机端车机：" + sourceName(SOURCE) + "（这个目标对应的包不在本机）");
     }
 
     /** 粗判某个包是不是正在跑（拿不到 ActivityManager 就按进程名猜）。 */
@@ -1027,7 +1094,7 @@ public class FakeHu {
         if (touchExec != null) { touchExec.shutdownNow(); touchExec = null; touchOut = null; }
         try { if (dumpOut != null) dumpOut.close(); } catch (Exception e) { }
         MediaAudio.release();
-        log("假车机已停止，共收 " + videoFrames + " 帧 / " + videoBytes + " 字节"
+        log("诱骗结束（" + sourceName(SOURCE) + "），共收 " + videoFrames + " 帧 / " + videoBytes + " 字节"
                 + (dumpFile != null ? "，落盘 " + dumpFile.getAbsolutePath() : ""));
     }
 
