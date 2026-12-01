@@ -358,15 +358,78 @@ public class FakeHu {
         }
     }
 
+    /**
+     * 8.84：拉起手机端的 CarLife 客户端。原来是写死小米的 MIUI CarLink 入口，
+     * 换到 vivo/ZTE 这类没有小米车联的机器上就直接 ActivityNotFound。
+     * 22:55 在 ZTE 7552N 上实测：百度 CarLife 8.9.5 会监听 7240/8240/9240/9241/9242/9340/9440
+     * 全部落在 0.0.0.0，本机回环就能连，跟 CarWith 的位置一模一样 —— 所以只要能把它拉起来就成。
+     * 这里按优先级挨个试，第一个能起来就用。
+     */
+    private static final String[][] PULL_UP_CANDIDATES = {
+            // 小米 CarWith（魔改成连本机回环，最省事）
+            {"com.miui.carlink", "com.miui.carlink.castfwk.usb.CarlifeAdbActivity"},
+            // 百度 CarLife 手机端（通用）
+            {"com.baidu.carlife", "com.baidu.carlife.CarlifeActivity"},
+            {"com.baidu.carlife", "com.baidu.che.codriver.ui.MainActivity"},
+            // vivo Jovi 智能车载 / 车联
+            {"com.vivo.car.networking", "com.vivo.car.networking.ui.MainActivity"},
+            {"com.vivo.carlink", "com.vivo.carlink.ui.MainActivity"},
+    };
+
     private void pullUp() {
+        // 已经起了就不用再拉
+        for (String[] c : PULL_UP_CANDIDATES) {
+            if (isRunningPkg(c[0])) {
+                log("· 手机端 " + c[0] + " 已在运行，不再拉起");
+                return;
+            }
+        }
+        for (String[] c : PULL_UP_CANDIDATES) {
+            try {
+                Intent it = new Intent();
+                it.setComponent(new ComponentName(c[0], c[1]));
+                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(it);
+                log("√ 已拉起 " + c[0] + "/" + c[1]);
+                return;
+            } catch (Throwable t) {
+                log("· " + c[0] + "/" + c[1] + " 起不来：" + t.getClass().getSimpleName());
+            }
+        }
+        // 全部组件名都不对，就按包名要启动页
+        for (String[] c : PULL_UP_CANDIDATES) {
+            try {
+                Intent li = ctx.getPackageManager().getLaunchIntentForPackage(c[0]);
+                if (li == null) continue;
+                li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(li);
+                log("√ 已用启动页拉起 " + c[0] + "（" + li.getComponent().getClassName() + "）");
+                return;
+            } catch (Throwable ignored) { }
+        }
+        log("× 没找到可拉起的手机端 CarLife（小米 CarWith / 百度 CarLife / vivo 车联都不在）");
+    }
+
+    /** 粗判某个包是不是正在跑（拿不到 ActivityManager 就按进程名猜）。 */
+    private static boolean isRunningPkg(String pkg) {
         try {
-            ComponentName cn = new ComponentName("com.miui.carlink",
-                    "com.miui.carlink.castfwk.usb.CarlifeAdbActivity");
-            Intent it = new Intent();
-            it.setComponent(cn);
-            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            ctx.startActivity(it);
-        } catch (Throwable t) { log("拉起失败(可手动): " + t); }
+            java.io.File d = new java.io.File("/proc");
+            String[] ps = d.list();
+            if (ps == null) return false;
+            for (String pid : ps) {
+                if (pid.isEmpty() || pid.charAt(0) < '0' || pid.charAt(0) > '9') continue;
+                try {
+                    byte[] b = new byte[256];
+                    java.io.FileInputStream in = new java.io.FileInputStream("/proc/" + pid + "/cmdline");
+                    int n = in.read(b); in.close();
+                    if (n > 0) {
+                        String s = new String(b, 0, n).trim();
+                        if (s.equals(pkg) || s.startsWith(pkg + ":")) return true;
+                    }
+                } catch (Throwable ignored) { }
+            }
+        } catch (Throwable ignored) { }
+        return false;
     }
 
     private Socket connectWithRetry(int port, int times, int gapMs) {
