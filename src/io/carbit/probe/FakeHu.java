@@ -93,6 +93,21 @@ public class FakeHu {
     private Context ctx;
     private long videoBytes = 0;
     private int videoFrames = 0;
+    /**
+     * 8.86：首帧到达回调。
+     * CarLife 手机端被拉起后会把自己的界面顶到最前（com.baidu.carlife/.home.page.CarlifeExpandActivity），
+     * 用户就看不到极享自己的画面了。实测：CarLife 退到后台仍照常出流（820 帧→900 帧照样涨），
+     * 所以出流之后把自己（极享）提回前台，投屏不会断。
+     */
+    public Runnable onFirstFrame;
+    private volatile boolean firstFrameFired = false;
+    /**
+     * 8.91：CarLife 2.0 完整车机身份认证 + 内容加密（移植自 CarWithin / CarNine 的 CarLifeLink）。
+     * 手机不发 65540 就自动跳过 —— 8.85 那条「渠道号」老链路（ZTE + 百度 8.9.5）行为不变。
+     */
+    private final HuAuth auth = new HuAuth(new HuAuth.Sink() {
+        @Override public void log(String s) { FakeHu.this.log(s); }
+    });
     private Socket cmd, video, touch, media, tts;
     private long mediaBytes;
     /** 导航播报（TTS 通道 9241）统计：8.37 起真正读这条通道，之前只连不读所以导航没声 */
@@ -527,6 +542,9 @@ public class FakeHu {
                 o.write(pl); o.write(pbInt(2, y));
                 pl2 = o.toByteArray();
             }
+            if (auth.isEncryptionOn()) {
+                try { pl2 = auth.encrypt(pl2); } catch (Throwable t) { log("× 触控加密失败：" + t); }
+            }
             byte[] h = new byte[8];
             h[0] = (byte) (pl2.length >> 8); h[1] = (byte) pl2.length;
             h[4] = (byte) (type >> 24); h[5] = (byte) (type >> 16);
@@ -599,6 +617,10 @@ public class FakeHu {
             }
             return;
         }
+        if (auth.isEncryptionOn()) {
+            try { payload = auth.encrypt(payload); }
+            catch (Throwable t) { log("× 命令加密失败（按明文发）：" + t); }
+        }
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         int len = payload == null ? 0 : payload.length;
         out.write(new byte[]{(byte) (len >> 8), (byte) len, 0, 0,
@@ -606,6 +628,15 @@ public class FakeHu {
         if (len > 0) out.write(payload);
         cmdOut.write(out.toByteArray());
         cmdOut.flush();
+    }
+
+    /** 把认证层攒下的命令按顺序发出去。 */
+    private void flushAuth() {
+        Object[] m;
+        while ((m = auth.poll()) != null) {
+            try { sendCmd((Integer) m[0], (byte[]) m[1]); }
+            catch (Throwable t) { log("× 认证命令发送失败：" + t); }
+        }
     }
 
     private void cmdRead() {
@@ -619,9 +650,14 @@ public class FakeHu {
                         | ((head[6] & 0xff) << 8) | (head[7] & 0xff);
                 byte[] pl = new byte[len];
                 if (len > 0 && !readFully(in, pl, len)) break;
+                // 8.91：先让认证层消化（手机信息/证明/资格/加密协商），它要发的东西在这里统一发出
+                try {
+                    if (auth.handle(type, pl)) { flushAuth(); continue; }
+                } catch (Throwable t) { log("× 认证处理异常：" + t); }
                 if (type == MD_VERSION_MATCH) {
                     int st = len > 0 ? (pl[len - 1] & 0xff) : -1;
                     log("← 版本匹配 matchStatus=" + st + (st == 1 ? "  √ 通过" : "  × 不匹配"));
+                    try { auth.onVersionMatchStatus(st); flushAuth(); } catch (Throwable t) { }
                 } else if (type == VIDEO_ENCODER_INIT_DONE) {
                     log("← VIDEO_ENCODER_INIT_DONE " + hex(pl) + "（编码器已按此尺寸就绪）");
                     try { sendCmd(VIDEO_ENCODER_START, new byte[0]); log("→ VIDEO_ENCODER_START"); }
@@ -915,8 +951,24 @@ public class FakeHu {
                 if (len <= 0 || len > 4 * 1024 * 1024) { log("× Video 长度异常 " + len); break; }
                 byte[] pl = new byte[len];
                 if (!readFully(in, pl, len)) break;
+                // 8.91：协商了内容加密后，视频 body 是 AES/ECB/PKCS5 密文
+                if (auth.isEncryptionOn()) {
+                    byte[] dec = auth.decrypt(pl);
+                    if (dec != null && dec.length > 0) pl = dec;
+                }
                 videoFrames++;
                 videoBytes += len;
+                if (videoFrames == 1 && !firstFrameFired) {
+                    firstFrameFired = true;
+                    final Runnable cb = onFirstFrame;
+                    if (cb != null) {
+                        new Thread(new Runnable() {
+                            @Override public void run() {
+                                try { cb.run(); } catch (Throwable t) { log("回跳极享失败：" + t); }
+                            }
+                        }, "back-to-self").start();
+                    }
+                }
                 try {
                     // 原来每帧都往磁盘写，长时间跑会一直长；加个 120MB 上限，超了就停写（现场留前面这段够分析）
                     if (dumpOut != null) {

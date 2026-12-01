@@ -100,6 +100,15 @@ public class MainActivity extends Activity implements Net.Log {
         startCrashWatch();
         pickUpWatchdog();
         setContentView(buildUi());
+        // 8.90：通知权限。8.89 的「点通知回到极享」在 Android 13 上被静默丢掉——
+        // dumpsys 里 POST_NOTIFICATIONS: granted=false，通知根本没发出来。启动时补一次申请。
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 0x9001);
+            }
+        } catch (Throwable ignored) { }
         loadDashPrefs();   // 上次扫码记下的仪表身份（ssid/pwd/modelid/sn/uuid），没有就用默认值
         refreshNetworkInfo();
         try {
@@ -173,6 +182,12 @@ public class MainActivity extends Activity implements Net.Log {
             ui.postDelayed(new Runnable() { @Override public void run() { doIccoa(); } }, 500);
         }
         if ("rig".equals(mode)) { ui.postDelayed(new Runnable() { @Override public void run() { doRig(); } }, 300); }
+        // 8.92：mode=fakehuauth —— 带 CarLife 2.0 身份认证+内容加密的假车机（默认不开，原因见 HuAuth.enabled）
+        if ("fakehuauth".equals(mode)) {
+            HuAuth.enabled = true;
+            line("[adb 触发] mode=fakehuauth —— 假车机 + 身份认证/AES 加密");
+            ui.postDelayed(new Runnable() { @Override public void run() { doFakeHu(); } }, 500);
+        }
         if ("fakehu".equals(mode)) {
             line("[adb 触发] mode=fakehu —— 假车机");
             ui.postDelayed(new Runnable() { @Override public void run() { doFakeHu(); } }, 500);
@@ -4215,6 +4230,27 @@ public class MainActivity extends Activity implements Net.Log {
 
     private long lastTypeSentAt, lastTypeLogAt;
 
+    /**
+     * 8.86：把极享自己提回前台。
+     * 实测（ZTE 7552N + 百度 CarLife 8.9.5）：CarLife 顶前台后极享退后台，CarLife 照样出流
+     * （回跳前 600 帧 → 回跳后 900 帧），所以回跳不会断流；不回来用户就只能看着 CarLife 自己的桌面。
+     */
+    private void bringSelfToFront(String why) {
+        // 8.88：先走 startActivity(REORDER_TO_FRONT)。8.87 实测 moveTaskToFront 会"报告成功"但
+        // 前台依旧是 CarLife（Android 的后台启动限制把它吞了），而 adb 用同样的 am start 却能生效。
+        try {
+            Intent i = new Intent(this, MainActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            startActivity(i);
+            line("· 已把极享提回前台（" + why + "，REORDER_TO_FRONT）");
+        } catch (Throwable t2) { line("· 回跳 startActivity 失败：" + t2); }
+        try {
+            android.app.ActivityManager am =
+                    (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            if (am != null) am.moveTaskToFront(getTaskId(), 0);
+        } catch (Throwable ignored) { }
+    }
+
     private void doFakeHu() {
         if (fakeHu != null && fakeHu.isRunning()) { line("假车机已在跑"); return; }
         line("=== 假车机启动（本机回环，无需第二台设备） ===");
@@ -4231,6 +4267,23 @@ public class MainActivity extends Activity implements Net.Log {
         fh.setPreview(previewOn ? preview : null);
         if (rig != null && rig.isRunning()) fh.setRig(rig);
         fakeHu = fh;
+        // 8.86：CarLife 手机端被拉起后会把自己顶到最前，出首帧后自动把极享要回前台。
+        // 8.87：单次回跳会被 CarLife 自己的 CarlifeExpandActivity 再盖一次（实测 23:24:17 跳回、32 秒
+        //      前台又变回 CarLife），所以首帧后 20 秒内每 2 秒补跳一次，之后就不再打扰。
+        fh.onFirstFrame = new Runnable() {
+            @Override public void run() {
+                // 8.89：应用自己拉不起前台（后台启动被系统拦），改弹一条可点通知让用户一键回来
+                KeepAliveService.postBackHint(MainActivity.this);
+                for (int i = 0; i < 3; i++) {
+                    final int idx = i;
+                    ui.postDelayed(new Runnable() {
+                        @Override public void run() {
+                            bringSelfToFront(idx == 0 ? "首帧已出" : "补跳 " + (idx + 1) + "/10");
+                        }
+                    }, 1200 + i * 3000L);
+                }
+            }
+        };
         fh.start(this, new FakeHu.Sink() {
             @Override public void log(final String s) { ui.post(new Runnable() { @Override public void run() { line(s); } }); }
         });
