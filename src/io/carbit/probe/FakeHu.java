@@ -112,6 +112,11 @@ public class FakeHu {
 
     /** 解码端卡住时调用：重发编码器 INIT + START，逼手机端重建编码器、立刻吐一个新 IDR */
     public void requestRestart() {
+        // 8.66：命令通道没通就别试了（以前会在 sendCmd 里 NPE），连上后自然按新尺寸 INIT
+        if (cmdOut == null) {
+            log("· 命令通道还没连上，先不重建编码器；等 CarWith 连进来会按 " + targetW + "x" + targetH + " 初始化");
+            return;
+        }
         new Thread(new Runnable() { @Override public void run() {
             try {
                 ByteArrayOutputStream q = new ByteArrayOutputStream();
@@ -169,6 +174,7 @@ public class FakeHu {
     }
     private static boolean reconnectingTouch;
     private OutputStream cmdOut;
+    private long cmdNullLogAt;
     private H264Preview preview;
     private File dumpFile;
     private FileOutputStream dumpOut;
@@ -232,8 +238,17 @@ public class FakeHu {
             Thread.sleep(800);
 
             log("等待 Cmd 7240 监听 …");
-            cmd = connectWithRetry(P_CMD, 60, 150);
-            if (cmd == null) { log("× 7240 始终不监听，失败"); running = false; return; }
+            cmd = connectWithRetry(P_CMD, 45, 150);
+            if (cmd == null) {
+                // 8.66：第一次没等到，再拉一次 CarWith 再等一轮，别一口气干等两分钟
+                log("· 7240 第一轮没等到（约 25 秒），再拉一次 CarWith 继续等");
+                pullUp();
+                cmd = connectWithRetry(P_CMD, 45, 150);
+            }
+            if (cmd == null) {
+                log("× 7240 始终不监听，失败：CarWith 没起来，或这台车的 CarWith 不按本机回环当车机");
+                running = false; return;
+            }
             log("√ 7240 已连上，继续连满 6 条");
             video = connectQuiet(P_VIDEO);
             media = connectQuiet(P_MEDIA); tts = connectQuiet(P_TTS);
@@ -431,6 +446,15 @@ public class FakeHu {
     }
 
     private synchronized void sendCmd(int type, byte[] payload) throws Exception {
+        // 8.66：7240 命令通道还没连上时 cmdOut 是 null，以前这里直接 NPE（日志里
+        // 「× 重建编码器失败 … OutputStream.write on null」就是它）。现在只记一次，丢掉。
+        if (cmdOut == null) {
+            if (cmdNullLogAt == 0 || System.currentTimeMillis() - cmdNullLogAt > 10000) {
+                cmdNullLogAt = System.currentTimeMillis();
+                log("· 命令通道(7240)还没连上，本次 cmd=0x" + Integer.toHexString(type) + " 丢弃");
+            }
+            return;
+        }
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         int len = payload == null ? 0 : payload.length;
         out.write(new byte[]{(byte) (len >> 8), (byte) len, 0, 0,
