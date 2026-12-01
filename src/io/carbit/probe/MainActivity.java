@@ -1112,6 +1112,17 @@ public class MainActivity extends Activity implements Net.Log {
         }
         panel.addView(srcRow);
 
+        // 8.95：把"这台手机到底装了什么车机客户端"直接摆出来，省得点半天没反应
+        final TextView instTip = new TextView(this);
+        String haveClients = FakeHu.detectClients(this);
+        instTip.setText(haveClients.isEmpty()
+                ? "本机已装车机：无 —— 诱骗必然拉不起来，先装一个（推荐百度 CarLife+）"
+                : "本机已装车机：" + haveClients);
+        instTip.setTextColor(haveClients.isEmpty() ? Color.parseColor("#E0A030") : Color.parseColor("#7FB98A"));
+        instTip.setTextSize(11.5f);
+        instTip.setPadding(0, dp(4), 0, 0);
+        panel.addView(instTip);
+
         final Button fakeHuBtn = new Button(this);
         fakeHuBtn.setAllCaps(false);
         fakeHuBtn.setText("诱骗车机连接（目标：" + FakeHu.sourceName(FakeHu.SOURCE) + "）");

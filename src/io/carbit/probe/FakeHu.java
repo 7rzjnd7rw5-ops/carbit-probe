@@ -93,6 +93,13 @@ public class FakeHu {
     private Context ctx;
     private long videoBytes = 0;
     private int videoFrames = 0;
+    // 8.94：断流看门狗。8.92/8.93 的现象是"跑 60 秒左右帧数就不涨了，日志一片安静"——
+    // videoRead 里 readFully 吞掉异常直接 break，外面没人管，只能干等系统把进程 OOM 掉。
+    private volatile long lastFrameAt = 0;
+    private volatile int videoGen = 0;
+    private volatile boolean reconnecting = false;
+    private volatile boolean wdStarted = false;
+    private volatile String readError = "";
     /**
      * 8.86：首帧到达回调。
      * CarLife 手机端被拉起后会把自己的界面顶到最前（com.baidu.carlife/.home.page.CarlifeExpandActivity），
@@ -357,10 +364,16 @@ public class FakeHu {
             // Cmd 读线程
             new Thread(new Runnable() { @Override public void run() { cmdRead(); } }, "fakehu-cmd").start();
             // Video 读线程
-            if (video != null) new Thread(new Runnable() { @Override public void run() { videoRead(); } }, "fakehu-video").start();
+            final int gen = ++videoGen;
+            if (video != null) new Thread(new Runnable() { @Override public void run() { videoRead(gen); } }, "fakehu-video").start();
             if (media != null) new Thread(new Runnable() { @Override public void run() { mediaRead(); } }, "fakehu-media").start();
             // 8.37：TTS(9241) 也读起来。以前这条 socket 只连不读，导航播报全丢在这里
             if (tts != null) new Thread(new Runnable() { @Override public void run() { ttsRead(); } }, "fakehu-tts").start();
+
+            if (!wdStarted) {
+                wdStarted = true;
+                new Thread(new Runnable() { @Override public void run() { watchdog(); } }, "fakehu-wd").start();
+            }
 
             // 3) 2 秒后请求视频编码初始化
             Thread.sleep(2000);
@@ -455,6 +468,36 @@ public class FakeHu {
             },
     };
 
+    /** 本机能识别到的手机端车机（包名 / 显示名）。用来在设置页直接告诉用户"这台手机装了什么"。 */
+    public static final String[][] CLIENT_PKGS = {
+            {"com.miui.carlink", "小米 CarWith"},
+            {"com.baidu.carlife", "百度 CarLife+"},
+            {"com.vivo.car.networking", "vivo 智能车载"},
+            {"com.vivo.carlink", "vivo 车联"},
+            {"com.oplus.ocs.carlink", "OPPO Car+"},
+            {"com.coloros.ocs.carlink", "ColorOS Car+"},
+            {"com.heytap.carlink", "OPPO Car+ (heytap)"},
+    };
+
+    public static boolean installed(Context c, String pkg) {
+        try {
+            c.getPackageManager().getPackageInfo(pkg, 0);
+            return true;
+        } catch (Throwable t) { return false; }
+    }
+
+    /** 返回"本机已装的手机端车机"，一个都没装返回空串。 */
+    public static String detectClients(Context c) {
+        StringBuilder sb = new StringBuilder();
+        for (String[] p : CLIENT_PKGS) {
+            if (installed(c, p[0])) {
+                if (sb.length() > 0) sb.append(" / ");
+                sb.append(p[1]);
+            }
+        }
+        return sb.toString();
+    }
+
     private static String[][] candidates() {
         int idx = SOURCE;
         if (idx < 0 || idx >= SOURCE_CANDIDATES.length) idx = SRC_AUTO;
@@ -474,7 +517,19 @@ public class FakeHu {
 
     private void pullUp() {
         String[][] list = candidates();
-        log("诱骗目标：" + sourceName(SOURCE) + "（" + list.length + " 个入口候选）");
+        String have = detectClients(ctx);
+        log("诱骗目标：" + sourceName(SOURCE) + "（本机已装：" + (have.isEmpty() ? "无" : have) + "）");
+        // 8.95：先看这台手机到底装没装，别拿 ActivityNotFound 一条条撞
+        boolean anyInstalled = false;
+        for (String[] c : list) {
+            if (installed(ctx, c[0])) anyInstalled = true;
+            else log("· 未安装：" + c[0]);
+        }
+        if (!anyInstalled) {
+            log("× 这台手机没装 " + sourceName(SOURCE) + "（目标对应的包一个都没有）——先装一个："
+                    + "百度 CarLife+ / 小米 CarWith / vivo 智能车载 / OPPO Car+");
+            return;
+        }
         // 已经起了就不用再拉
         for (String[] c : list) {
             if (isRunningPkg(c[0])) {
@@ -483,6 +538,7 @@ public class FakeHu {
             }
         }
         for (String[] c : list) {
+            if (!installed(ctx, c[0])) continue;
             if (c[1] == null || c[1].isEmpty()) continue;
             try {
                 Intent it = new Intent();
@@ -490,6 +546,7 @@ public class FakeHu {
                 it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 ctx.startActivity(it);
                 log("√ 已拉起 " + c[0] + "/" + c[1]);
+                checkSurvived(c[0]);
                 return;
             } catch (Throwable t) {
                 log("· " + c[0] + "/" + c[1] + " 起不来：" + t.getClass().getSimpleName());
@@ -497,16 +554,46 @@ public class FakeHu {
         }
         // 组件名都不对，就按包名要启动页
         for (String[] c : list) {
+            if (!installed(ctx, c[0])) continue;
             try {
                 Intent li = ctx.getPackageManager().getLaunchIntentForPackage(c[0]);
                 if (li == null) continue;
                 li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 ctx.startActivity(li);
                 log("√ 已用启动页拉起 " + c[0] + "（" + li.getComponent().getClassName() + "）");
+                checkSurvived(c[0]);
                 return;
             } catch (Throwable ignored) { }
         }
-        log("× 没找到可拉起的手机端车机：" + sourceName(SOURCE) + "（这个目标对应的包不在本机）");
+        log("× 没找到可拉起的手机端车机：" + sourceName(SOURCE) + "（包名在，但入口 Activity 都对不上）");
+    }
+
+    /**
+     * 8.96：判断"拉起之后它还在不在"，不能靠 /proc 扫进程名——Android 13 的 ZTE 上
+     * 别的应用读不到对方的 cmdline，isRunningPkg 对已连上的 CarLife 也返回 false（会误报"退出了"）。
+     * 改成直接探本机 7240：CarLife 起来了才会监听这个口，这才是真信号。
+     */
+    private void checkSurvived(final String pkg) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try { Thread.sleep(1500); } catch (Throwable ignored) { }
+                if (!running) return;
+                boolean listening = false;
+                Socket s = null;
+                try {
+                    s = new Socket();
+                    s.connect(new java.net.InetSocketAddress("127.0.0.1", P_CMD), 900);
+                    listening = s.isConnected();
+                } catch (Throwable ignored) {
+                } finally { try { if (s != null) s.close(); } catch (Throwable ignored) { } }
+                if (listening) {
+                    log("· " + pkg + " 拉起后本机 7240 已监听（它认了这台「车机」）");
+                } else {
+                    log("⚠ " + pkg + " 拉起后 1.5 秒 7240 还没监听——多半是它检测到没有真正的车机/USB 授权就自己退了；"
+                            + "换 百度 CarLife+ 试试，或把目标切成对应那家");
+                }
+            }
+        }, "pullup-check").start();
     }
 
     /** 粗判某个包是不是正在跑（拿不到 ActivityManager 就按进程名猜）。 */
@@ -1000,7 +1087,7 @@ public class FakeHu {
         }
     }
 
-    private void videoRead() {
+    private void videoRead(int gen) {
         try {
             InputStream in = new BufferedInputStream(video.getInputStream(), 65536);
             byte[] head = new byte[12];
@@ -1009,7 +1096,7 @@ public class FakeHu {
             if (DUMP_H264) {
                 try { dumpFile = new File(ctx.getExternalFilesDir(null), "fakehu.h264"); dumpOut = new FileOutputStream(dumpFile); } catch (Throwable t) { }
             }
-            while (running) {
+            while (running && gen == videoGen) {
                 if (!readFully(in, head, 12)) break;
                 int len = ((head[0] & 0xff) << 24) | ((head[1] & 0xff) << 16)
                         | ((head[2] & 0xff) << 8) | (head[3] & 0xff);
@@ -1025,6 +1112,7 @@ public class FakeHu {
                 }
                 videoFrames++;
                 videoBytes += len;
+                lastFrameAt = System.currentTimeMillis();
                 if (videoFrames == 1 && !firstFrameFired) {
                     firstFrameFired = true;
                     final Runnable cb = onFirstFrame;
@@ -1069,7 +1157,12 @@ public class FakeHu {
                 if (videoFrames <= 3) log("← Video type=" + type + " len=" + len + " 头 " + hex(pl, 16));
                 if (videoFrames % 300 == 0) log("… 已收 " + videoFrames + " 帧 / " + videoBytes + " 字节");
             }
-        } catch (Throwable t) { log("Video 读结束: " + t); }
+        } catch (Throwable t) { readError = "异常 " + t; }
+        if (running && gen == videoGen) {
+            log("× 视频流断开：" + (readError.isEmpty() ? "未知原因" : readError) + "，停在 " + videoFrames + " 帧");
+            final String why = readError.isEmpty() ? "视频流结束" : readError;
+            new Thread(new Runnable() { @Override public void run() { restartLink("视频读线程退出（" + why + "）"); } }, "fakehu-relink-trigger").start();
+        }
     }
 
     private boolean readFully(InputStream in, byte[] b, int n) {
@@ -1077,11 +1170,56 @@ public class FakeHu {
         try {
             while (off < n) {
                 int r = in.read(b, off, n - off);
-                if (r < 0) return false;
+                if (r < 0) { readError = "对端关闭(EOF)"; return false; }
                 off += r;
             }
             return true;
-        } catch (Exception e) { return false; }
+        } catch (Exception e) {
+            readError = e.getClass().getSimpleName() + (e.getMessage() != null ? ":" + e.getMessage() : "");
+            return false;
+        }
+    }
+
+    /** 8.94：视频流断了（EOF/异常/卡住不动）→ 关掉全部 socket，重走一遍握手。 */
+    private synchronized boolean restartLink(String reason) {
+        if (reconnecting || !running) return false;
+        reconnecting = true;
+        log("== 重连：" + reason + "（已收 " + videoFrames + " 帧，最后报错 " + (readError.isEmpty() ? "无" : readError) + "）");
+        try {
+            videoGen++;                       // 让旧的读线程自然退出
+            try { if (cmdOut != null) cmdOut.close(); } catch (Throwable ignored) { }
+            try { if (touchOut != null) touchOut.close(); } catch (Throwable ignored) { }
+            synchronized (socks) {
+                for (Socket s : socks) { try { s.close(); } catch (Throwable ignored) { } }
+                socks.clear();
+            }
+            cmd = null; video = null; media = null; tts = null; touch = null;
+            cmdOut = null; touchOut = null; touchSocket = null;
+            lastFrameAt = 0; readError = "";
+            try { if (auth != null) auth.reset(); } catch (Throwable ignored) { }
+            Thread.sleep(1500);
+            if (!running) { reconnecting = false; return false; }
+            new Thread(new Runnable() { @Override public void run() { loop(); } }, "fakehu-relink").start();
+        } catch (Throwable t) {
+            log("× 重连异常：" + t);
+        }
+        reconnecting = false;
+        return true;
+    }
+
+    /** 8.94：12 秒没有新帧就算断流（CarLife 正常 20~30fps，12 秒是 300 帧的量级）。 */
+    private void watchdog() {
+        while (running) {
+            try { Thread.sleep(2000); } catch (Throwable t) { return; }
+            if (!running || reconnecting) continue;
+            long t0 = lastFrameAt;
+            if (t0 == 0) continue;                       // 还没出过帧，交给正常的连接重试
+            long idle = System.currentTimeMillis() - t0;
+            if (idle > 12000) {
+                log("⚠ 已 " + (idle / 1000) + " 秒没有新帧（停在 " + videoFrames + " 帧）");
+                if (restartLink((idle / 1000) + " 秒无新帧")) return;
+            }
+        }
     }
 
     public void stop() {
