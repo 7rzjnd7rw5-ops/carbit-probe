@@ -619,8 +619,14 @@ public final class Rig {
     public static volatile int roundSessions = 0;      // 本轮已重连几次（仪表 2 秒静默断会一直刷这个）
     private volatile int rvsSessionNo = 0;
     private volatile boolean p2cSession = false;
-    private static final String APPSTATUS_JSON = "{\"displayRotation\":1,\"width\":1280,\"height\":720"
-            + ",\"enableAccessibility\":false,\"enableAOAHid\":false,\"mode\":1}";
+    /** 8.83：0x20020 报给 CarWith 的画面尺寸不再写死 1280x720。
+     *  原来这里是固定 1280x720，而 VIDEO_ENCODER_INIT 用的是仪表尺寸，两处打架 ——
+     *  日志里 CarWith 出 848x480（≈1280x720/1.5 再 16 对齐）就是按这一处来的。 */
+    private static String appStatusJson() {
+        int w = FakeHu.targetW, h = FakeHu.targetH;
+        return "{\"displayRotation\":1,\"width\":" + w + ",\"height\":" + h
+                + ",\"enableAccessibility\":false,\"enableAOAHid\":false,\"mode\":1}";
+    }
     private Socket ctrlSock, dataSock;
     private Net.Log log;
     void bindLog(Net.Log l) { log = l; slog = l; }
@@ -1205,7 +1211,7 @@ public final class Rig {
                 }
                 // 镜像还活着就每 3 秒重报一次前台状态，车机状态机一般靠这个刷“投屏中”
                 if (p2cSession && alive && now - lastStatus > 3000) {
-                    sendPxc(out, 0x00020020, APPSTATUS_JSON.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    sendPxc(out, 0x00020020, appStatusJson().getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     lastStatus = now;
                     kaStat++;
                 }
@@ -1292,7 +1298,7 @@ public final class Rig {
                         if (cs.isClosed() || !running) return;
                         if (p2cSession) return;                      // 仪表自己开过控制通道了，不用补
                         try {
-                            sendPxc(co, 0x00020020, APPSTATUS_JSON.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                            sendPxc(co, 0x00020020, appStatusJson().getBytes(java.nio.charset.StandardCharsets.UTF_8));
                             log.line("[PXC反连] 0x10011 之后 800ms 没等到 0x20000 → 主动补发 0x20020 APPSTATUS");
                         } catch (Throwable t) { }
                     } }, "pxc-appstatus").start();
@@ -1318,10 +1324,27 @@ public final class Rig {
                         // 4.2 的结果已经证明：0x80010 发在 PXC 口上只会被车机判 AUTH_FAIL（那一族是蓝牙 SDP 用的）。
                         // CarWith 真正在“开始投屏”时发的是 ECP_P2C_APPSTATUS_FOREGROUND(0x20020)：
                         // 告诉车机“我这边已经在前台镜像了”，车机据此切到投屏页并开 RV 通道。
-                        String st = "{\"displayRotation\":1,\"width\":1280,\"height\":720"
-                                + ",\"enableAccessibility\":false,\"enableAOAHid\":false,\"mode\":1}";
+                        String st = appStatusJson();
                         sendPxc(out, 0x00020020, st.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                        log.line("[PXC反连] 已发 0x20020 APPSTATUS_FOREGROUND：" + st);
+                        log.line("[PXC反连] 已发 0x20020 APPSTATUS_FOREGROUND（尺寸=" + FakeHu.targetW + "x"
+                                + FakeHu.targetH + "，仪表" + (FakeHu.dashDeclared ? "已声明" : "还没声明，先用默认") + "）");
+                        // 8.83：仪表还没报尺寸就先按默认发了，等它报上来再补一条真尺寸，别让 CarWith 一直按默认编。
+                        if (!FakeHu.dashDeclared) {
+                            final java.io.OutputStream co2 = out;
+                            final Socket cs2 = c;
+                            new Thread(new Runnable() { @Override public void run() {
+                                if (!FakeHu.awaitDash(5000)) {
+                                    log.line("[PXC反连] 5 秒内仪表没报尺寸，0x20020 保持默认 " + FakeHu.targetW + "x" + FakeHu.targetH);
+                                    return;
+                                }
+                                if (cs2.isClosed() || !running) return;
+                                try {
+                                    String s2 = appStatusJson();
+                                    sendPxc(co2, 0x00020020, s2.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                                    log.line("[PXC反连] 仪表报尺寸后补发 0x20020（" + FakeHu.targetW + "x" + FakeHu.targetH + "）");
+                                } catch (Throwable t) { }
+                            } }, "pxc-appstatus-size").start();
+                        }
                         // ECP_P2C_MIRROR_CONTROL(0x20590) 只有车机 supportFunction 带 PHONE_CONTROL_MIRROR
                         // (1073741824) 时 CarWith 才会发；本仪表 supportFunction=128 没这位，别乱发。
                         if ((carSupportFunction & 1073741824L) != 0) {

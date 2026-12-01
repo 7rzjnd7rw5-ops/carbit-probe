@@ -219,7 +219,20 @@ public class H264Preview {
             if (wh != null && wh[0] >= 320 && wh[1] >= 240 && wh[0] <= 4096 && wh[1] <= 4096) {
                 width = wh[0]; height = wh[1];
                 LAST_W = width; LAST_H = height;
-                if (!csdLogged) { csdLogged = true; log("SPS 解析 " + width + "x" + height + "（预览/触控按此尺寸算）"); }
+                if (!csdLogged) {
+                    csdLogged = true;
+                    log("SPS 解析 " + width + "x" + height + "（预览/触控按此尺寸算）");
+                    // 8.83：尺寸裁决 —— CarWith 实际出的尺寸 vs 仪表要的尺寸，一次说清楚。
+                    int tw = FakeHu.targetW, th = FakeHu.targetH;
+                    if (!FakeHu.dashDeclared) {
+                        log("· 尺寸裁决：仪表还没声明尺寸，暂以 CarWith 出流 " + width + "x" + height + " 为准");
+                    } else if (Math.abs(width - tw) <= 8 && Math.abs(height - th) <= 8) {
+                        log("√ 尺寸裁决：CarWith 出流 " + width + "x" + height + " = 仪表要的 " + tw + "x" + th + "，透传");
+                    } else {
+                        log("✗ 尺寸裁决：CarWith 出流 " + width + "x" + height + " ≠ 仪表要的 " + tw + "x" + th
+                                + "（差 " + (width - tw) + "x" + (height - th) + "）—— 这一路只能转码，透传会花屏/错位");
+                    }
+                }
             } else if (!csdLogged) {
                 csdLogged = true;
                 log("⚠ SPS 解析失败 → 按 " + width + "x" + height + " 配置（触控可能偏，日志会写实际值）");

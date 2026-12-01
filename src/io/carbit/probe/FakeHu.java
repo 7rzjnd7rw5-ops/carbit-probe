@@ -234,6 +234,16 @@ public class FakeHu {
      *  不能当成"仪表要求"，否则会把 1024x576 的正常码流误判成尺寸不符、白跑一趟转码。 */
     public static volatile boolean dashDeclared = false;
 
+    /** 8.83：等仪表把它要的尺寸报上来（RV_CONFIG_CAPTURE → onDashSize）。 */
+    public static boolean awaitDash(long ms) {
+        long t0 = System.currentTimeMillis();
+        while (System.currentTimeMillis() - t0 < ms) {
+            if (dashDeclared) return true;
+            try { Thread.sleep(50); } catch (Throwable ignored) { }
+        }
+        return dashDeclared;
+    }
+
     public static void onDashSize(int w, int h) {
         if (w <= 0 || h <= 0) return;
         if (w < 320 || h < 240 || w > 4096 || h > 4096) return;
@@ -322,6 +332,15 @@ public class FakeHu {
 
             // 3) 2 秒后请求视频编码初始化
             Thread.sleep(2000);
+            // 8.83：先跟车型协商。仪表没报 RV_CONFIG_CAPTURE 之前绝不向 CarWith 要流 ——
+            // 22:11 那轮就是抢在仪表前面按 1024x608 开了编码器，仪表随后说要 800x480，整轮都在错尺寸上跑。
+            if (running && !dashDeclared) {
+                log("· 等仪表报尺寸（RV_CONFIG_CAPTURE）再向 CarWith 要流，最多 8 秒");
+                long t0w = System.currentTimeMillis();
+                boolean ok = awaitDash(8000);
+                log((ok ? "√ 仪表已报尺寸 " : "⚠ 8 秒内仪表没报尺寸，按默认尺寸继续 ")
+                        + targetW + "x" + targetH + "（等了 " + (System.currentTimeMillis() - t0w) + "ms）");
+            }
             if (running) {
                 ByteArrayOutputStream q = new ByteArrayOutputStream();
                 q.write(pbInt(1, targetW)); q.write(pbInt(2, targetH)); q.write(pbInt(3, VIDEO_FPS));
