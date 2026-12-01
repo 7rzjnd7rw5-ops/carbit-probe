@@ -100,23 +100,37 @@ public class FakeHu {
      * 代价是导航播报可能没声（见上），需要导航时长按「输出:xxx」临时切回 1。
      */
     /**
-     * 8.78：默认改成 1（本机播）。理由很硬：无极这几台车的仪表根本没有喇叭，
-     * 走通道(0)等于把声音交给一个没有扬声器的车机 —— 必然静音。1 模式下 CarLife 不做音频重定向，
-     * 音乐/导航播报/VR 全部留在手机本地，从手机扬声器或有线/蓝牙耳机出。
-     * 设置页「声音输出」可一键切回 0 做对比，选择会存盘，重启不丢。
+     * 音频模式。8.79 定案：默认 0（走通道 + 本机 AudioTrack 放到手机扬声器/耳机）。
+     *
+     * 8.78 曾把默认改成 1（"CarLife 自己留本机播"），依据是"仪表没喇叭就该留在本机"。
+     * 但 20:06 的两份真机日志（v8.78, AUDIO_TRANSMISSION_MODE=1）证明这是一条死路：
+     *   9240 Media 通道：包 0 个 / 0 字节
+     *   9241 TTS 通道：只连上，之后一个包都不来
+     * 也就是 CarWith 收到 mode=1 之后既不往通道发、也不在手机本机播 —— 音乐和导航一起哑掉。
+     * 而 mode=0 是有实测的：19:22 那轮 119 包 / 825568 字节，AudioTrack 播了 117 包，手机扬声器有声。
+     *
+     * 所以：音乐 = 通道 PCM → 本机 AudioTrack → 手机扬声器/有线/蓝牙耳机；
+     *       导航 = 9241 的文本播报 → 手机 TTS 念出来（都在本机，都在手机扬声器/耳机）。
+     * 声音从头到尾不经过仪表，仪表没喇叭也不影响。
      */
-    public static volatile int AUDIO_MODE = 1;
+    public static volatile int AUDIO_MODE = 0;
 
-    /** 8.78：从本地配置读音频模式（MainActivity 启动时调用一次）。 */
+    /** 8.79：从本地配置读音频模式（MainActivity 启动时调用一次）。 */
     public static void loadAudioMode(android.content.Context c) {
         try {
-            AUDIO_MODE = c.getSharedPreferences("rig", 0).getInt("audioMode", 1);
+            android.content.SharedPreferences sp = c.getSharedPreferences("rig", 0);
+            // 8.78 那个错误的默认值(1) 已经写进过配置，这里做一次性迁移，强制回 0
+            if (!sp.getBoolean("audioFix79", false)) {
+                sp.edit().putInt("audioMode", 0).putBoolean("audioFix79", true).apply();
+            }
+            AUDIO_MODE = sp.getInt("audioMode", 0);
         } catch (Throwable ignored) { }
     }
 
     /** 8.78：给界面/日志用的一句话说明。 */
     public static String audioModeDesc() {
-        return AUDIO_MODE == 1 ? "手机本机播（扬声器/有线/蓝牙耳机）" : "走车机通道（仪表没喇叭，等于没声）";
+        return AUDIO_MODE == 0 ? "手机播放（音乐走通道→本机放，导航文本→本机念）"
+                               : "交给车机（这台车没喇叭，实测会全哑）";
     }
 
     public static void saveAudioMode(android.content.Context c, int m) {
@@ -827,8 +841,9 @@ public class FakeHu {
             byte[] list = concat(pbInt(1, 1), pbStr(2, item));
             sendCmd(HU_FEATURE_CONFIG_RESPONSE, list);
             log("→ HU_FEATURE_CONFIG_RESPONSE AUDIO_TRANSMISSION_MODE=" + AUDIO_MODE
-                    + (AUDIO_MODE == 1 ? "（本机播：声音从手机扬声器/耳机出，仪表没喇叭就该这样）"
-                                       : "（走通道：PCM 到本机 AudioTrack 再放到手机扬声器/耳机）"));
+                    + (AUDIO_MODE == 0
+                        ? "（走通道 → 本机 AudioTrack → 手机扬声器/有线/蓝牙耳机；导航走 9241 文本在本机念）"
+                        : "（交给车机：实测 CarWith 既不发送也不本机播，音乐导航全哑）"));
         } catch (Throwable t) { log("× 配置发送失败 " + t); }
     }
 

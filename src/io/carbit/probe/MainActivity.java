@@ -1122,9 +1122,9 @@ public class MainActivity extends Activity implements Net.Log {
     /** 8.78：声音输出按钮文案。 */
     private void refreshAudioBtn(Button b) {
         if (b == null) return;
-        b.setText(FakeHu.AUDIO_MODE == 1
-                ? "声音输出：手机本机播（扬声器/耳机）"
-                : "声音输出：走车机通道（这台车没喇叭，多半没声）");
+        b.setText(FakeHu.AUDIO_MODE == 0
+                ? "声音：手机播放（扬声器/有线/蓝牙耳机）"
+                : "声音：交给车机（实测会全哑，别选）");
     }
 
     /** 每秒刷新“本轮体检”一行：告诉用户什么时候可以点下一个变体。 */
