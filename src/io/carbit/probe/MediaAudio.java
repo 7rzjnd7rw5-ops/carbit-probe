@@ -27,6 +27,8 @@ public class MediaAudio {
     private static MediaAudio.Sink sink;
     private static android.media.AudioDeviceCallback deviceCb;
     private static int boundDevId = -1;
+    /** 8.82：当前选定的输出设备（导航音轨也要跟它走） */
+    private static volatile AudioDeviceInfo lastDev;
     /** 诊断用：写入峰值 / 被丢弃的包数（非阻塞写没写进去的） */
     private static volatile int peak = 0;
     private static volatile int dropPkts = 0;
@@ -234,11 +236,62 @@ public class MediaAudio {
                 return;
             }
             if (chosen.getId() == boundDevId) return;   // 已经绑着它，不折腾
+            int prevType = lastDev == null ? -1 : lastDev.getType();
             boundDevId = chosen.getId();
+            lastDev = chosen;
             boolean ok = t.setPreferredDevice(chosen);
+            // 8.82：导航音轨原来是"谁都不管"，插上蓝牙后它一直绑在内置扬声器上 —— 导航声就闷在手机里。
+            AudioTrack nt = navTrack;
+            boolean navOk = false;
+            if (nt != null) { try { navOk = nt.setPreferredDevice(chosen); } catch (Throwable ignored) { } }
             log("音频输出 → " + deviceName(chosen) + " type=" + chosen.getType()
-                    + "（档位" + prefName() + "，" + why + "）" + (ok ? "" : " 绑定未生效"));
+                    + "（档位" + prefName() + "，" + why + "）" + (ok ? "" : " 绑定未生效")
+                    + (nt != null ? "；导航音轨" + (navOk ? "已跟随" : "跟随失败") : ""));
+            // 8.82：插/拔耳机时把音量按新设备再抬一次。媒体音量是"按设备"存的，
+            // 从扬声器切到蓝牙后那条链路的音量可能是 0，听感就是"蓝牙接了但没声音"。
+            boostVolume(deviceName(chosen));
+            // 8.82：切到蓝牙后重建一次音轨。原来是从"扬声器时代"的音轨 setPreferredDevice 过去，
+            // 有的机型（小米这台就是）会出现"路由显示蓝牙、实际不出声"；重建后从 A2DP 干净起步。
+            boolean nowBt = isBtType(chosen.getType());
+            boolean wasBt = isBtType(prevType);
+            if (nowBt && !wasBt) {
+                log("· 切到蓝牙，重建音乐音轨（避免新旧路由混着）");
+                rebuildMusicTrack();
+            }
         } catch (Throwable e) { log("音频路由异常 " + e); }
+    }
+
+    /** 8.82：判断是不是蓝牙类输出。 */
+    private static boolean isBtType(int type) {
+        return type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                || type == AudioDeviceInfo.TYPE_BLE_HEADSET || type == AudioDeviceInfo.TYPE_BLE_SPEAKER;
+    }
+
+    /** 8.82：按当前设备重新抬一次媒体音量，并打印出来（蓝牙那条链路音量常是独立的）。 */
+    private static void boostVolume(String who) {
+        try {
+            if (am == null) return;
+            int vol = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+            int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            if (vol * 3 < max) {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, Math.min(max, Math.max(vol, max / 2)), 0);
+                log("媒体音量偏低(" + vol + "/" + max + ") → 抬到 " + am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                        + "（" + who + "）");
+            } else {
+                log("媒体音量 " + vol + "/" + max + "（" + who + "）");
+            }
+        } catch (Throwable e) { log("音量处理异常 " + e); }
+    }
+
+    /** 8.82：把音乐音轨拆了按当前格式重建，让它从新设备上干净起步。 */
+    private static synchronized void rebuildMusicTrack() {
+        try {
+            int r = curRate, c = curCh, b = curBits;
+            try { if (track != null) { track.stop(); track.release(); } } catch (Throwable ignored) { }
+            track = null;
+            boundDevId = -1;
+            ensure(r, c, b);
+        } catch (Throwable e) { log("重建音轨失败 " + e); }
     }
 
     /** 本机试听：1.5 秒 440Hz 正弦，确认当前路由通路本身能出声（与 CarLife 无关）。 */
@@ -356,6 +409,8 @@ public class MediaAudio {
                     .build();
             navTrack = t;
             if (am == null) am = (AudioManager) MainActivity.appCtx.getSystemService(Context.AUDIO_SERVICE);
+            AudioDeviceInfo dev = lastDev;
+            if (dev != null) { try { t.setPreferredDevice(dev); } catch (Throwable ignored) { } }
             applyRoute("导航音轨");
             t.play();
             log("导航音频输出就绪 " + navRate + "Hz / " + navCh + "ch / " + navBits + "bit"
