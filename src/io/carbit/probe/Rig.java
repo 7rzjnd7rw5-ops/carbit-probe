@@ -817,10 +817,36 @@ public final class Rig {
      * → 仪表发 0x10010 一坨 JSON（HUID/channel/flavor/mirrorMode/supportScreenTouch…）。
      * 之后必须常挂 + 心跳，仪表才会把“已连接”状态做实、才会发 MIRROR_START。
      */
+    /** 8.73：绑监听口。17:34 那份日志里 10920/10921/10922 一开始就全是 EADDRINUSE，
+     *  仪表根本连不进来（推给仪表恒 0、rvArmed=false），但界面还显示"已开端口等仪表连入"。
+     *  这里开 SO_REUSEADDR 并重试 12 次（约 3 秒），给上一次会话留出释放时间；
+     *  真绑不上就把原因写清楚，别再让人以为是仪表没连。 */
+    private static ServerSocket bindHard(int port, Net.Log lg) throws Exception {
+        Exception last = null;
+        for (int i = 0; i < 12; i++) {
+            ServerSocket ss = null;
+            try {
+                ss = new ServerSocket();
+                ss.setReuseAddress(true);
+                ss.bind(new java.net.InetSocketAddress(port));
+                if (i > 0 && lg != null) lg.line("· 端口 " + port + " 第 " + (i + 1) + " 次重试绑上了");
+                return ss;
+            } catch (Exception e) {
+                last = e;
+                try { if (ss != null) ss.close(); } catch (Throwable ignored) { }
+                try { Thread.sleep(250); } catch (Throwable ignored) { }
+            }
+        }
+        if (lg != null) lg.line("× 端口 " + port + " 绑不上（" + (last == null ? "?" : last.toString())
+                + "）—— 大概率是上一次的极享进程还活着占着这个口，"
+                + "到「设置 → 应用 → 极享 → 强行停止」再重开投屏");
+        if (last != null) throw last;
+        throw new java.net.BindException("port " + port);
+    }
+
     private void acceptPxcReverse() {
         try {
-            ServerSocket ss = new ServerSocket(PXC_REVERSE_PORT);
-            ss.setReuseAddress(true);
+            ServerSocket ss = bindHard(PXC_REVERSE_PORT, log);
             pxcRvsSs = ss;
             log.line("监听 :" + PXC_REVERSE_PORT + " 已就绪（仪表反连的 PXC 主控口）");
             while (running) {
@@ -849,8 +875,7 @@ public final class Rig {
     private void acceptPxcLegacy(final int port) {
         ServerSocket ss = null;
         try {
-            ss = new ServerSocket(port);
-            ss.setReuseAddress(true);
+            ss = bindHard(port, log);
             legacySs.add(ss);
             log.line("监听 :" + port + " 已就绪（仪表可能会在授权后连这里）");
             while (running) {
@@ -1417,8 +1442,7 @@ public final class Rig {
 
     private void acceptLoop(boolean ctrl) {
         try {
-            ServerSocket ss = new ServerSocket(ctrl ? RV_CTRL_PORT : RV_DATA_PORT);
-            ss.setReuseAddress(true);
+            ServerSocket ss = bindHard(ctrl ? RV_CTRL_PORT : RV_DATA_PORT, log);
             if (ctrl) ctrlSs = ss; else dataSs = ss;
             log.line("监听 :" + (ctrl ? RV_CTRL_PORT : RV_DATA_PORT) + " 已就绪（手机是服务端，等仪表连入）");
             while (running) {
