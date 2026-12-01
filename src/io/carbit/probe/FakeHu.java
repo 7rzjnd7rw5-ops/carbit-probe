@@ -665,6 +665,8 @@ public class FakeHu {
                 }
                 if (rig != null) rig.pushFrame(pl);
                 Rig.noteCarFrame(pl);
+                // 8.69：不靠预览也把 CarWith 真实出流尺寸摸出来——触控坐标必须按它换算，否则落点整体偏移
+                H264Preview.noteSps(pl);
                 if (videoFrames <= 3) log("← Video type=" + type + " len=" + len + " 头 " + hex(pl, 16));
                 if (videoFrames % 300 == 0) log("… 已收 " + videoFrames + " 帧 / " + videoBytes + " 字节");
             }

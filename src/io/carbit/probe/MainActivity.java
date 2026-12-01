@@ -663,7 +663,8 @@ public class MainActivity extends Activity implements Net.Log {
                         if (System.currentTimeMillis() - lastTouchLogAt > 1000) {
                             lastTouchLogAt = System.currentTimeMillis();
                             line("· 触控(CarLife通道) 点 画面(" + ux + "," + uy + ") 屏 "
-                                    + v.getWidth() + "x" + v.getHeight() + " → " + FakeHu.targetW + "x" + FakeHu.targetH
+                                    + v.getWidth() + "x" + v.getHeight() + " → " + touchW() + "x" + touchH()
+                                    + (H264Preview.LAST_W > 0 ? "（空间=SPS实测）" : "（空间=仪表声明·SPS未取到）")
                                     + "  [" + TOUCH_NAMES[touchMode] + " / CarLife画面坐标·不缩放]");
                         }
                         fh.sendTouch(FakeHu.TOUCH_DOWN, ux, uy);
@@ -4019,6 +4020,12 @@ public class MainActivity extends Activity implements Net.Log {
 
     /** 按当前开关把预览解码器准备好；返回 null 表示这次不要预览。 */
     private H264Preview ensurePreview() {
+        // 8.69：SPS 尺寸的日志出口（没开预览时也要能报出 CarWith 真实出流尺寸）
+        if (H264Preview.sink2 == null) {
+            H264Preview.sink2 = new H264Preview.Sink() {
+                @Override public void log(final String s) { ui.post(new Runnable() { @Override public void run() { line(s); } }); }
+            };
+        }
         if (!previewOn) return null;
         if (preview != null && !preview.isRunning()) { try { preview.stop(); } catch (Throwable ignored) { } preview = null; }
         if (preview == null) {
@@ -4136,6 +4143,12 @@ public class MainActivity extends Activity implements Net.Log {
     private void doFakeHu() {
         if (fakeHu != null && fakeHu.isRunning()) { line("假车机已在跑"); return; }
         line("=== 假车机启动（本机回环，无需第二台设备） ===");
+        // 8.69：确保出流尺寸日志有出口（不管开不开预览，都要把 CarWith 真实画面尺寸写进日志）
+        if (H264Preview.sink2 == null) {
+            H264Preview.sink2 = new H264Preview.Sink() {
+                @Override public void log(final String s) { ui.post(new Runnable() { @Override public void run() { line(s); } }); }
+            };
+        }
         H264Preview p = ensurePreview();
         if (p == null) line("· 本次不开本机预览（预览按钮处于关闭状态）");
         startKeepAlive();   // 锁屏后继续推流：前台服务 + WakeLock

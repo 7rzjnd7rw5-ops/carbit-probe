@@ -236,6 +236,122 @@ public class H264Preview {
 
     public static int videoH(int fallback) { return LAST_H > 0 ? LAST_H : fallback; }
 
+    /**
+     * 8.69：从任意一帧里扫 SPS(NAL 7) 取出真实画面尺寸（含裁剪，得到 800x480 这种精确值）。
+     * 以前只有开了预览才解析，没开预览时触控一直在用「仪表要的尺寸」当坐标空间，落点整体偏。
+     */
+    public static void noteSps(byte[] pkt) {
+        if (pkt == null || LAST_W > 0) return;
+        try {
+            int[] sz = scanSpsSize(pkt);
+            if (sz == null) return;
+            if (sz[0] >= 320 && sz[1] >= 240 && sz[0] <= 4096 && sz[1] <= 4096) {
+                LAST_W = sz[0]; LAST_H = sz[1];
+                if (sink2 != null) sink2.log("· CarWith 出流尺寸 " + sz[0] + "x" + sz[1] + "（触控坐标按此空间换算）");
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    /** 由 MainActivity 注入一次性日志出口，避免这里依赖别的类 */
+    public static volatile Sink sink2;
+
+    /** 在 Annex-B 帧里找 NAL 7，回到 SPS 负载并解析宽高（已扣裁剪） */
+    public static int[] scanSpsSize(byte[] b) {
+        int i = 0;
+        while (i + 3 < b.length) {
+            int sc = (b[i] == 0 && b[i + 1] == 0 && b[i + 2] == 1) ? 3
+                    : ((i + 3 < b.length && b[i] == 0 && b[i + 1] == 0 && b[i + 2] == 0 && b[i + 3] == 1) ? 4 : 0);
+            if (sc == 0) { i++; continue; }
+            int n = i + sc;
+            if (n < b.length && (b[n] & 0x1f) == 7) {
+                int end = n + 1;
+                while (end + 2 < b.length) {
+                    if (b[end] == 0 && b[end + 1] == 0 && (b[end + 2] == 1 || (b[end + 2] == 0 && end + 3 < b.length && b[end + 3] == 1))) break;
+                    end++;
+                }
+                byte[] rbsp = new byte[Math.max(0, end - n - 1)];
+                int zeros = 0, k = 0;
+                for (int p = n + 1; p < end; p++) {
+                    int v = b[p] & 0xff;
+                    if (zeros >= 2 && v == 3) { zeros = 0; continue; }
+                    rbsp[k++] = (byte) v;
+                    zeros = (v == 0) ? zeros + 1 : 0;
+                }
+                if (k != rbsp.length) { byte[] t = new byte[k]; System.arraycopy(rbsp, 0, t, 0, k); rbsp = t; }
+                return spsSizeFromRbsp(rbsp);
+            }
+            i = n + 1;
+        }
+        return null;
+    }
+
+    private static int[] spsSizeFromRbsp(byte[] r) {
+        Bitr bs = new Bitr(r);
+        int prof = bs.u(8);
+        bs.u(8);                 // constraint flags
+        bs.u(8);                 // level_idc
+        bs.ue();                 // seq_parameter_set_id
+        int chroma = 1;
+        if (prof == 100 || prof == 110 || prof == 122 || prof == 244 || prof == 44
+                || prof == 83 || prof == 86 || prof == 118 || prof == 128 || prof == 138) {
+            chroma = bs.ue();
+            if (chroma == 3) bs.u(1);
+            bs.ue(); bs.ue(); bs.u(1);
+            if (bs.u(1) == 1) {
+                int n = chroma != 3 ? 8 : 12;
+                for (int j = 0; j < n; j++) if (bs.u(1) == 1) skipScalingList(bs, j < 6 ? 16 : 64);
+            }
+        }
+        bs.ue();                 // log2_max_frame_num_minus4
+        int poc = bs.ue();
+        if (poc == 0) bs.ue();
+        else if (poc == 1) { bs.u(1); bs.se(); bs.se(); int n = bs.ue(); for (int j = 0; j < n; j++) bs.se(); }
+        bs.ue();                 // max_num_ref_frames
+        bs.u(1);                 // gaps_in_frame_num
+        int wMbs = bs.ue() + 1;
+        int hMap = bs.ue() + 1;
+        int frameMbsOnly = bs.u(1);
+        if (frameMbsOnly == 0) bs.u(1);
+        bs.u(1);                 // direct_8x8_inference
+        int cl = 0, cr = 0, ct = 0, cb = 0;
+        if (bs.u(1) == 1) { cl = bs.ue(); cr = bs.ue(); ct = bs.ue(); cb = bs.ue(); }
+        int cw = chroma == 1 || chroma == 2 ? 2 : 1;
+        int ch = chroma == 1 ? 2 : 1;
+        int w = wMbs * 16 - (cl + cr) * cw;
+        int h = (2 - frameMbsOnly) * hMap * 16 - (ct + cb) * ch * (2 - frameMbsOnly);
+        if (w <= 0 || h <= 0) return null;
+        return new int[]{w, h};
+    }
+
+    private static void skipScalingList(Bitr bs, int size) {
+        int last = 8, next = 8;
+        for (int j = 0; j < size; j++) {
+            if (next != 0) next = (last + bs.se() + 256) % 256;
+            last = next == 0 ? last : next;
+        }
+    }
+
+    /** 极简位读取器（Exp-Golomb） */
+    private static final class Bitr {
+        private final byte[] d;
+        private int bit;
+        Bitr(byte[] d) { this.d = d; }
+        int u(int n) {
+            int v = 0;
+            for (int i = 0; i < n; i++, bit++) {
+                int by = (bit >> 3) < d.length ? d[bit >> 3] & 0xff : 0;
+                v = (v << 1) | ((by >> (7 - (bit & 7))) & 1);
+            }
+            return v;
+        }
+        int ue() {
+            int zeros = 0;
+            while (u(1) == 0) { zeros++; if (zeros > 31) return 0; }
+            return (1 << zeros) - 1 + u(zeros);
+        }
+        int se() { int v = ue(); return (v & 1) == 1 ? (v + 1) / 2 : -(v / 2); }
+    }
+
 
     private int findStart(byte[] b, int from) {
         for (int i = from; i + 2 < b.length; i++) if (startCodeLen(b, i) > 0) return i;
