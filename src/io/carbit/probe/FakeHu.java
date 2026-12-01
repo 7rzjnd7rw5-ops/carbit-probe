@@ -37,6 +37,21 @@ public class FakeHu {
             P_TTS = 9241, P_VR = 9242, P_TOUCH = 9340, P_DATA = 9440;
 
     private static final int HU_PROTOCOL_VERSION = 98305;
+    /**
+     * 8.85：渠道号认证。
+     * 反编译 CarLife 8.9.5 得到的事实：手机端在 MSG_CMD_STATISTIC_INFO(98343) 里取 channel，
+     * 走 VehicleChannelUtils.checkChannel(String)：必须是 "2\d{7}" 且等于
+     * 后装市场 20000000 或 前装市场 20000001，否则调用 showIllegalChannelDialog()，
+     * 弹「车机版本未经 CarLife 授权，即将断开连接」并断开。
+     * 我们不car发这条，它就停在默认 NORMAL(20011100) —— 22:58 那轮就是这么被踢的。
+     */
+    private static final int MSG_CMD_STATISTIC_INFO = 98343;
+    /** 后装市场渠道号（CarLife 内部 VEHICLE_CHANNEL_AFTERMARKET = "20000000"） */
+    private static final String HU_CHANNEL_AFTERMARKET = "20000000";
+    /** 车机端 CarLife SDK 版本：消息里 versionName/versionCode 两个字段 */
+    private static final String HU_SDK_VERSION = "8.0.0.0";
+    private static final int HU_SDK_VERSION_CODE = 80000;
+    private static final String HU_CUID = "JIXIANG-VOGE-0001";
     private static final int MD_VERSION_MATCH = 65538;
     /** 向 CarWith 要的画面尺寸，直接对齐无极仪表的 RV_CONFIG_CAPTURE(1024x608)，省掉中间重编码 */
     public static final int VIDEO_W = 1024, VIDEO_H = 608;
@@ -321,6 +336,8 @@ public class FakeHu {
             v.write(pbInt(1, 2)); v.write(pbInt(2, 0));
             sendCmd(HU_PROTOCOL_VERSION, v.toByteArray());
             log("→ HU_PROTOCOL_VERSION 2.0");
+            // 8.85：紧接着报渠道号，否则 CarLife 认为车机未授权（22:58 的弹窗就是这条没发）
+            sendStatisticInfo();
 
             // Cmd 读线程
             new Thread(new Runnable() { @Override public void run() { cmdRead(); } }, "fakehu-cmd").start();
@@ -992,6 +1009,20 @@ public class FakeHu {
         System.arraycopy(a, 0, r, 0, a.length);
         System.arraycopy(b, 0, r, a.length, b.length);
         return r;
+    }
+
+    /** 8.85：报统计/渠道信息，把 channel 声明成"后装市场"，通过 CarLife 的车机授权校验。 */
+    private void sendStatisticInfo() {
+        try {
+            ByteArrayOutputStream b = new ByteArrayOutputStream();
+            b.write(pbStr(1, HU_CUID));
+            b.write(pbStr(2, HU_SDK_VERSION));
+            b.write(pbInt(3, HU_SDK_VERSION_CODE));
+            b.write(pbStr(4, HU_CHANNEL_AFTERMARKET));
+            sendCmd(MSG_CMD_STATISTIC_INFO, b.toByteArray());
+            log("→ STATISTIC_INFO 渠道号 " + HU_CHANNEL_AFTERMARKET + "（后装）SDK "
+                    + HU_SDK_VERSION + "/" + HU_SDK_VERSION_CODE + " cuid " + HU_CUID);
+        } catch (Throwable t) { log("× STATISTIC_INFO 发送失败 " + t); }
     }
 
     private static byte[] pbStr(int field, String v) {
