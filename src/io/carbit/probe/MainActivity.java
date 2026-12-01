@@ -700,6 +700,25 @@ public class MainActivity extends Activity implements Net.Log {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         chipRowLp.bottomMargin = dp(6);
         base.addView(chipRow, chipRowLp);
+
+        // ── 8.67：预览框下面那排按钮全部收进设置页，这里只留一个入口 ──
+        Button settingsEntry = new Button(this);
+        settingsEntry.setAllCaps(false);
+        settingsEntry.setText("⚙ 设置 · 按钮 / 车型 / 车机互联");
+        settingsEntry.setTextSize(12);
+        settingsEntry.setTextColor(0xFFCFE7FF);
+        settingsEntry.setGravity(Gravity.CENTER);
+        settingsEntry.setPadding(0, 0, 0, 0);
+        settingsEntry.setMinHeight(0);
+        settingsEntry.setMinimumHeight(0);
+        settingsEntry.setBackground(roundBg(0xFF16212E, 10, 0xFF2E3D4C));
+        settingsEntry.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openSettings(); }
+        });
+        LinearLayout.LayoutParams seLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(34));
+        seLp.bottomMargin = dp(6);
+        base.addView(settingsEntry, seLp);
         if (pvInputChip != null && pvInputChip.getParent() != null)
             ((ViewGroup) pvInputChip.getParent()).removeView(pvInputChip);
         if (pvTapChip != null && pvTapChip.getParent() != null)
@@ -978,6 +997,28 @@ public class MainActivity extends Activity implements Net.Log {
         panel.addView(genRow);
         refreshGenChips();
 
+        // ── 8.67 按钮设置：预览框下面那排按钮（静默恢复 / 缓冲 / 推流）全部收进这里 ──
+        panel.addView(panelSectionTitle("按钮设置"));
+        LinearLayout btnBox = new LinearLayout(this);
+        btnBox.setOrientation(LinearLayout.VERTICAL);
+        adoptIntoBox(silentModeBtn, btnBox);
+        adoptIntoBox(bufDepthBtn, btnBox);
+        adoptIntoBox(txModeBtn, btnBox);
+        panel.addView(btnBox);
+        if (chipRow != null) chipRow.setVisibility(View.GONE);
+
+        // ── 8.67 车机互联：把 Plus 那套厂商拉起（小米 CarWith / vivo Jovi InCar / 荣耀 / OPPO）并进来 ──
+        panel.addView(panelSectionTitle("车机互联（ICCOA）"));
+        vendorState = new TextView(this);
+        vendorState.setTextColor(Color.parseColor("#9AA4B2"));
+        vendorState.setTextSize(11.5f);
+        vendorState.setPadding(0, dp(2), 0, dp(4));
+        panel.addView(vendorState);
+        vendorRow = new LinearLayout(this);
+        vendorRow.setOrientation(LinearLayout.HORIZONTAL);
+        panel.addView(vendorRow);
+        buildVendorChips();
+
         panel.addView(iconRow(new int[]{IconBtn.LOOP, IconBtn.GEAR},
                 new String[]{"检查更新", "NAS 设置"},
                 new View.OnClickListener[]{
@@ -1001,9 +1042,13 @@ public class MainActivity extends Activity implements Net.Log {
         panelScroll.setBackgroundColor(Color.parseColor("#101216"));
         panelScroll.addView(panel);
         panelScroll.setVisibility(View.GONE);
-        // 菜单已取消：panel 只保留字段（ipField 等）供逻辑使用，不再挂到界面上
+        // 8.67：以前这段根本不挂到 page 上，所以设置页永远打不开（车型胶囊也就没人见过）。
+        // 现在挂成全屏覆盖层，由主界面「⚙ 设置」打开。
+        page.addView(panelScroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        panelOverlay = panelScroll;
         closeBtn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { panelScroll.setVisibility(View.GONE); }
+            @Override public void onClick(View v) { panelScroll.setVisibility(View.GONE); refreshGenChips(); }
         });
 
         return page;
@@ -1897,6 +1942,98 @@ public class MainActivity extends Activity implements Net.Log {
     }
 
     private static final String[] GEN_NAMES = {"自动", "25款", "老款"};
+
+    // ── 8.67 设置页里的分组标题 ──
+    private ScrollView panelOverlay;
+
+    private void openSettings() {
+        if (panelOverlay == null) { line("· 设置页还没建好，稍等一下再点"); return; }
+        refreshGenChips();
+        buildVendorChips();
+        panelOverlay.setVisibility(View.VISIBLE);
+        refreshSilentBtn(); refreshBufBtn(); refreshTxBtn();
+    }
+
+    private TextView panelSectionTitle(String s) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextColor(Color.parseColor("#7FD1AE"));
+        t.setTextSize(12.5f);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setPadding(0, dp(12), 0, dp(4));
+        return t;
+    }
+
+    /** 把主界面上已有的按钮搬进设置页的一列里（同一个 View，点击逻辑不用重写）。 */
+    private void adoptIntoBox(Button b, LinearLayout box) {
+        if (b == null || box == null) return;
+        if (b.getParent() instanceof ViewGroup) ((ViewGroup) b.getParent()).removeView(b);
+        b.setTextSize(13);
+        b.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+        lp.topMargin = dp(6);
+        box.addView(b, lp);
+    }
+
+    // ── 8.67 车机互联：厂商拉起（从 Plus 的 VendorBootstrap 移植） ──
+    private LinearLayout vendorRow;
+    private TextView vendorState;
+    private java.util.List<VendorBootstrap.Vendor> vendorList;
+
+    private void buildVendorChips() {
+        if (vendorRow == null) return;
+        vendorRow.removeAllViews();
+        try { vendorList = VendorBootstrap.scan(this); }
+        catch (Throwable t) { vendorList = new java.util.ArrayList<VendorBootstrap.Vendor>(); }
+        for (final VendorBootstrap.Vendor v : vendorList) {
+            TextView c = new TextView(this);
+            String name = v.brand == VendorBootstrap.Brand.XIAOMI ? "小米 CarWith"
+                    : v.brand == VendorBootstrap.Brand.VIVO ? "vivo Jovi InCar"
+                    : v.brand == VendorBootstrap.Brand.HONOR ? "荣耀车联" : "OPPO 车机";
+            c.setText(name);
+            c.setTextSize(11.5f);
+            c.setGravity(Gravity.CENTER);
+            c.setPadding(dp(8), dp(7), dp(8), dp(7));
+            boolean ok = v.installed && v.enabled;
+            c.setTextColor(ok ? 0xFF0B1116 : 0xFF9AA4B2);
+            c.setBackground(roundBg(ok ? 0xFF7FD1AE : 0xFF1B2430, 10, ok ? 0xFF7FD1AE : 0xFF2E3D4C));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.rightMargin = dp(6);
+            c.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    String nm = view instanceof TextView ? ((TextView) view).getText().toString() : "";
+                    // 已经连着就别再踢一次：先断掉再看结果，用户按第二次才是重连
+                    VendorBootstrap.Code code = VendorBootstrap.guide(MainActivity.this, v);
+                    line("· 拉起「" + nm + "」→ " + code + "：" + VendorBootstrap.explain(code));
+                    if (code == VendorBootstrap.Code.OK) {
+                        setRun("✓ 已拉起 " + nm + "，在上面按提示连一次", C_OK);
+                    } else {
+                        setRun("× " + nm + " 没拉起来：" + VendorBootstrap.explain(code), C_BAD);
+                    }
+                    refreshVendorState();
+                }
+            });
+            vendorRow.addView(c, lp);
+        }
+        refreshVendorState();
+    }
+
+    private void refreshVendorState() {
+        if (vendorState == null) return;
+        StringBuilder sb = new StringBuilder();
+        if (vendorList != null) {
+            for (VendorBootstrap.Vendor v : vendorList) {
+                if (sb.length() > 0) sb.append("　|　");
+                String shortName = v.brand == VendorBootstrap.Brand.XIAOMI ? "小米"
+                        : v.brand == VendorBootstrap.Brand.VIVO ? "vivo"
+                        : v.brand == VendorBootstrap.Brand.HONOR ? "荣耀" : "OPPO";
+                sb.append(shortName).append(": ").append(v.status);
+            }
+        }
+        vendorState.setText(sb.length() == 0 ? "没探到任何厂商组件" : sb.toString());
+    }
 
     /** 手动指定车型时直连的网关；自动返回 null。 */
     private String genGateway() {
