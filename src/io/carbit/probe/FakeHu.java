@@ -100,6 +100,7 @@ public class FakeHu {
     private volatile boolean reconnecting = false;
     private volatile boolean wdStarted = false;
     private volatile String readError = "";
+    private volatile int retryCount = 0;
     /**
      * 8.86：首帧到达回调。
      * CarLife 手机端被拉起后会把自己的界面顶到最前（com.baidu.carlife/.home.page.CarlifeExpandActivity），
@@ -107,7 +108,10 @@ public class FakeHu {
      * 所以出流之后把自己（极享）提回前台，投屏不会断。
      */
     public Runnable onFirstFrame;
+    /** 8.98：收够 300 帧（约 15 秒）说明流稳了，这时候才允许把极享顶回前台，免得盖掉 CarWith 的 CastingActivity。 */
+    public Runnable onStreamStable;
     private volatile boolean firstFrameFired = false;
+    private volatile boolean stableFired = false;
     /**
      * 8.91：CarLife 2.0 完整车机身份认证 + 内容加密（移植自 CarWithin / CarNine 的 CarLifeLink）。
      * 手机不发 65540 就自动跳过 —— 8.85 那条「渠道号」老链路（ZTE + 百度 8.9.5）行为不变。
@@ -380,10 +384,13 @@ public class FakeHu {
             // 8.83：先跟车型协商。仪表没报 RV_CONFIG_CAPTURE 之前绝不向 CarWith 要流 ——
             // 22:11 那轮就是抢在仪表前面按 1024x608 开了编码器，仪表随后说要 800x480，整轮都在错尺寸上跑。
             if (running && !dashDeclared) {
-                log("· 等仪表报尺寸（RV_CONFIG_CAPTURE）再向 CarWith 要流，最多 8 秒");
+                // 8.99：单机/台架没有仪表时不能白等 8 秒。小米 CarWith 一起链就挂
+                // MSG_CASTCONTROLLER_CAST_FAILURE delayMillis:10000 的看门狗（00:22:55 起链 → 00:23:05 断），
+                // 10 秒内等不到我们的 VIDEO_ENCODER_INIT 就自己 disconnect。没仪表只等 1.5 秒，立刻要流。
+                log("· 等仪表报尺寸（RV_CONFIG_CAPTURE），没仪表就只等 1.5 秒");
                 long t0w = System.currentTimeMillis();
-                boolean ok = awaitDash(8000);
-                log((ok ? "√ 仪表已报尺寸 " : "⚠ 8 秒内仪表没报尺寸，按默认尺寸继续 ")
+                boolean ok = awaitDash(1500);
+                log((ok ? "√ 仪表已报尺寸 " : "⚠ 1.5 秒无仪表尺寸，按默认尺寸继续 ")
                         + targetW + "x" + targetH + "（等了 " + (System.currentTimeMillis() - t0w) + "ms）");
             }
             if (running) {
@@ -398,8 +405,19 @@ public class FakeHu {
             // 7.6：不再发 LAUNCH_MODE_MUSIC(98336)——这条会让 CarLife/CarWith 自动切到音乐模式并把播放器拉起来
             if (running) log("· 已跳过 LAUNCH_MODE_MUSIC（不发 98336，避免自动开音乐）");
         } catch (Throwable t) {
-            log("× 异常: " + t);
-            running = false;
+            // 8.97：CarWith 会 Connection reset（18:18 那次 36 帧就断）。以前这里直接 running=false，
+            // 诱骗就整段停了，用户体感"一下就没"。现在带退避重试，连不上 8 次才真停。
+            log("× 建链/握手异常: " + t + "（第 " + (retryCount + 1) + " 次）");
+            if (running) {
+                retryCount++;
+                if (retryCount > 8) {
+                    log("× 连续 8 次没建立稳定会话，停下；先确认 CarWith/CarLife 自身是不是正常连得上车机");
+                    running = false;
+                } else {
+                    try { Thread.sleep(Math.min(1500L * retryCount, 6000L)); } catch (Throwable ignored) { }
+                    if (running) restartLink("建链异常重试 " + retryCount + "：" + t);
+                }
+            }
         }
     }
 
@@ -569,31 +587,44 @@ public class FakeHu {
     }
 
     /**
-     * 8.96：判断"拉起之后它还在不在"，不能靠 /proc 扫进程名——Android 13 的 ZTE 上
-     * 别的应用读不到对方的 cmdline，isRunningPkg 对已连上的 CarLife 也返回 false（会误报"退出了"）。
-     * 改成直接探本机 7240：CarLife 起来了才会监听这个口，这才是真信号。
+     * 8.97：判断"拉起之后它还在不在"，一律不碰 7240 —— 控制口只允许车机连一条，
+     * 我们额外去连一下再关掉，CarWith 有可能把它当成"车机断开"（8.96 的 18:18 那次
+     * 36 帧就 Connection reset，就是在那之后）。改成读 /proc/net/tcp* 看 7240 有没有 LISTEN。
      */
     private void checkSurvived(final String pkg) {
         new Thread(new Runnable() {
             @Override public void run() {
                 try { Thread.sleep(1500); } catch (Throwable ignored) { }
                 if (!running) return;
-                boolean listening = false;
-                Socket s = null;
-                try {
-                    s = new Socket();
-                    s.connect(new java.net.InetSocketAddress("127.0.0.1", P_CMD), 900);
-                    listening = s.isConnected();
-                } catch (Throwable ignored) {
-                } finally { try { if (s != null) s.close(); } catch (Throwable ignored) { } }
-                if (listening) {
-                    log("· " + pkg + " 拉起后本机 7240 已监听（它认了这台「车机」）");
-                } else {
-                    log("⚠ " + pkg + " 拉起后 1.5 秒 7240 还没监听——多半是它检测到没有真正的车机/USB 授权就自己退了；"
-                            + "换 百度 CarLife+ 试试，或把目标切成对应那家");
-                }
+                int st = listenState(P_CMD);   // 1=在监听 0=不在 -1=读不到
+                if (st == 1) log("· " + pkg + " 拉起后本机 7240 已监听（它认了这台「车机」）");
+                else if (st == 0) log("⚠ " + pkg + " 拉起后 1.5 秒 7240 还没监听——多半是它检测到没有真正的车机/USB 授权就自己退了");
+                else log("· " + pkg + " 已拉起（本机读不到 /proc/net/tcp，跳过监听检查）");
             }
         }, "pullup-check").start();
+    }
+
+    /** 看某个本地端口有没有 LISTEN：返回 1/0/-1（读不到）。 */
+    private static int listenState(int port) {
+        String hexPort = String.format("%04X", port);
+        boolean readable = false;
+        for (String f : new String[]{"/proc/net/tcp", "/proc/net/tcp6"}) {
+            java.io.BufferedReader br = null;
+            try {
+                br = new java.io.BufferedReader(new java.io.FileReader(f));
+                String line;
+                while ((line = br.readLine()) != null) {
+                    readable = true;
+                    String[] p = line.trim().split("\\s+");
+                    if (p.length < 4) continue;
+                    String[] local = p[1].split(":");
+                    if (local.length != 2) continue;
+                    if (hexPort.equalsIgnoreCase(local[1]) && "0A".equalsIgnoreCase(p[3])) return 1;
+                }
+            } catch (Throwable ignored) {
+            } finally { try { if (br != null) br.close(); } catch (Throwable ignored) { } }
+        }
+        return readable ? 0 : -1;
     }
 
     /** 粗判某个包是不是正在跑（拿不到 ActivityManager 就按进程名猜）。 */
@@ -1113,6 +1144,19 @@ public class FakeHu {
                 videoFrames++;
                 videoBytes += len;
                 lastFrameAt = System.currentTimeMillis();
+                if (videoFrames % 300 == 0 && retryCount != 0) retryCount = 0;
+                // 8.98：满 300 帧才算流稳，这时候回跳极享
+                if (videoFrames == 300 && !stableFired) {
+                    stableFired = true;
+                    final Runnable cb = onStreamStable;
+                    if (cb != null) {
+                        new Thread(new Runnable() {
+                            @Override public void run() {
+                                try { cb.run(); } catch (Throwable t) { log("回跳极享失败：" + t); }
+                            }
+                        }, "back-to-self2").start();
+                    }
+                }
                 if (videoFrames == 1 && !firstFrameFired) {
                     firstFrameFired = true;
                     final Runnable cb = onFirstFrame;

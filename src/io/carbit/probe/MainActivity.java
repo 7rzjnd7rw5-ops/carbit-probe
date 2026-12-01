@@ -4325,18 +4325,18 @@ public class MainActivity extends Activity implements Net.Log {
         // 8.86：CarLife 手机端被拉起后会把自己顶到最前，出首帧后自动把极享要回前台。
         // 8.87：单次回跳会被 CarLife 自己的 CarlifeExpandActivity 再盖一次（实测 23:24:17 跳回、32 秒
         //      前台又变回 CarLife），所以首帧后 20 秒内每 2 秒补跳一次，之后就不再打扰。
+        // 8.98：回跳要"晚一点"。小米 CarWith 是靠自己的 CastingActivity 建虚拟屏出流的，
+        // 首帧刚出就把极享顶回前台，CarWith 的 CastingActivity 被盖掉 → 它的 CastController
+        // 立刻报 CAST_FAILURE → 3 秒后自己 disconnect（实测 00:20:26：79 帧、Connection reset）。
+        // 所以首帧只弹通知（不抢焦点），真正回跳推迟到 300 帧（≈15 秒，流稳了）再做一次。
         fh.onFirstFrame = new Runnable() {
             @Override public void run() {
-                // 8.89：应用自己拉不起前台（后台启动被系统拦），改弹一条可点通知让用户一键回来
                 KeepAliveService.postBackHint(MainActivity.this);
-                for (int i = 0; i < 3; i++) {
-                    final int idx = i;
-                    ui.postDelayed(new Runnable() {
-                        @Override public void run() {
-                            bringSelfToFront(idx == 0 ? "首帧已出" : "补跳 " + (idx + 1) + "/10");
-                        }
-                    }, 1200 + i * 3000L);
-                }
+            }
+        };
+        fh.onStreamStable = new Runnable() {
+            @Override public void run() {
+                bringSelfToFront("已收 300 帧，流已稳定");
             }
         };
         fh.start(this, new FakeHu.Sink() {
