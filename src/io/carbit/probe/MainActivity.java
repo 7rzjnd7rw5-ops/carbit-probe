@@ -88,8 +88,12 @@ public class MainActivity extends Activity implements Net.Log {
             line("");
             line("⚠ 上次没有正常退出记录（可能被系统直接带走，也可能只是被手动划掉，没有 Java 栈）");
             line("· 断流时只用一张预先编好的「投屏准备中」占位帧反复发，不做持续编码，不占 MediaCodec");
-            Rig.allowTestCanvas = true;   // 只为预编一张黑场兜底帧（编一次就缓存），不做持续编码
         }
+        // 8.71：占位帧无条件开启。8.70 只在上次非正常退出时才允许预编，于是正常启动的那一轮
+        // 仪表第一次 0x0072 拉帧时队列还是空的 → 我们"先不回" → 仪表等不到帧就整条会话关掉，
+        // 之后再也不会重新拉（16:56 那份日志：只拉帧 #1，7 秒后 10920/10921 双双关闭，之后
+        // 仪表重连 30 次都只在 PXC 打转，推给仪表恒为 0）。占位帧只在内存里编一次，之后复用。
+        Rig.allowTestCanvas = true;
         try { new java.io.File(getFilesDir(), "clean-exit.flag").delete(); } catch (Throwable ignored) { }
         restoreLastSession();
         installCrashHandler();

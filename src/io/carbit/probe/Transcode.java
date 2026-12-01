@@ -43,6 +43,11 @@ public final class Transcode {
 
     public static int curH() { return height; }
 
+    /** 8.71：CarWith 的 SPS/PPS。解码器必须靠它配置，否则进来的第一帧若是 P 帧就一直等参数集，
+     *  表现就是日志里的「解出 0 / 参数集没出」——8.70 在 16:56 那轮正是这样被自愈判死的。 */
+    private static volatile byte[] csdPs;
+    public static void setCsd(byte[] ps) { if (ps != null && ps.length > 0) csdPs = ps; }
+
     /** 8.70：发现真实出流尺寸和编解码器尺寸不一致时，按真实尺寸重开一路（有次数上限，防抖）。 */
     public static synchronized void restartForSize(int w, int h, int br, Net.Log lg) {
         if (restarts >= 2) return;
@@ -93,6 +98,10 @@ public final class Transcode {
             enc.start();
 
             MediaFormat dff = MediaFormat.createVideoFormat("video/avc", width, height);
+            byte[] csd = csdPs;
+            if (csd != null && csd.length > 0) {
+                try { dff.setByteBuffer("csd-0", java.nio.ByteBuffer.wrap(csd)); } catch (Throwable ignored) { }
+            }
             dec = MediaCodec.createDecoderByType("video/avc");
             dec.configure(dff, encSurface, null, 0);
             dec.start();

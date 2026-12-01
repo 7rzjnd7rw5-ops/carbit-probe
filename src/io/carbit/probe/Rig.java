@@ -170,6 +170,7 @@ public final class Rig {
             int sw = H264Preview.videoW(0), sh = H264Preview.videoH(0);
             if (sw > 0 && sh > 0 && Transcode.isOn()
                     && (Transcode.curW() != sw || Transcode.curH() != sh)) {
+                Transcode.setCsd(rvSpsPps);
                 Transcode.restartForSize(sw, sh, rvBitrate > 0 ? rvBitrate : 4194304, slog);
             }
             // 转码模式：源帧交给解码器，出来的新帧由 onTxFrame 回灌队列。
@@ -706,6 +707,7 @@ public final class Rig {
         rvTxFrames = 0;
         if (txMode) {
             int w = cfgW > 0 ? cfgW : 1024, h = cfgH > 0 ? cfgH : 608;
+            Transcode.setCsd(rvSpsPps);
             if (!Transcode.start(w, h, rvBitrate > 0 ? rvBitrate : 4194304, lg)) txMode = false;
         }
     }
