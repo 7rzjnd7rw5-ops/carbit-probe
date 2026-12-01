@@ -570,8 +570,8 @@ public class MainActivity extends Activity implements Net.Log {
                 // 无障碍已开启 → 走系统级注入（能打进系统输入法窗口，键盘字母才点得动）；
                 // 没开 → 退回老路（CarLife 触控通道，只能打进 CarWith 自己的窗口）。
                 if (TouchBridgeService.ready()) {
-                    float sx = pt[0] * screenW() / (float) FakeHu.targetW;
-                    float sy = pt[1] * screenH() / (float) FakeHu.targetH;
+                    float[] scr = mapToScreen(pt[0], pt[1]);
+                    float sx = scr[0], sy = scr[1];
                     switch (e.getActionMasked()) {
                         case MotionEvent.ACTION_DOWN:
                             // 输入法窗口在真实窗口层里 → 直接点它的按键节点（比手势注入可靠，不会被 cancelled）
@@ -652,8 +652,8 @@ public class MainActivity extends Activity implements Net.Log {
                             return true;
                         }
                         // 坐标空间：画面=1024x608（CarWith 发过来的视频坐标）；屏幕=手机真实分辨率
-                        final int ux = touchSpace == 0 ? pt[0] : (int) (pt[0] * screenW() / (float) FakeHu.targetW);
-                        final int uy = touchSpace == 0 ? pt[1] : (int) (pt[1] * screenH() / (float) FakeHu.targetH);
+                        final int ux = cx(pt[0]);
+                        final int uy = cy(pt[1]);
                         final FakeHu fh = fakeHu;
                         if (fh == null) return true;
                         if (System.currentTimeMillis() - lastTouchLogAt > 1000) {
@@ -1944,11 +1944,30 @@ public class MainActivity extends Activity implements Net.Log {
     private float dragFromX, dragFromY;
     private long dragLastSendAt;
 
-    private int cx(int v) { return touchSpace == 0 ? v : (int) (v * screenW() / (float) FakeHu.targetW); }
-    private int cy(int v) { return touchSpace == 0 ? v : (int) (v * screenH() / (float) FakeHu.targetH); }
+    private int cx(int v) { return Math.round(mapSx(v)); }
+    private int cy(int v) { return Math.round(mapSy(v)); }
+
+    /**
+     * 画面像素 → 注入/触控用的屏幕像素。三种坐标系：
+     *  0 等比：min(屏宽/画面宽, 屏高/画面高) 等比缩放 + 居中留黑边 —— 换任何分辨率都不会把画面拉歪（8.62 默认）
+     *  1 屏幕：X/Y 各自独立拉伸到整屏（旧行为，只有画面比例==屏幕比例时才对）
+     *  2 画面：原样透传（给 CarLife 通道直接吃画面坐标用）
+     */
+    private float[] mapToScreen(int vx, int vy) {
+        int sw = screenW(), sh = screenH();
+        int vw = Math.max(1, FakeHu.targetW), vh = Math.max(1, FakeHu.targetH);
+        if (touchSpace == 2) return new float[]{vx, vy};
+        if (touchSpace == 1) return new float[]{vx * sw / (float) vw, vy * sh / (float) vh};
+        float s = Math.min(sw / (float) vw, sh / (float) vh);
+        return new float[]{vx * s + (sw - vw * s) / 2f, vy * s + (sh - vh * s) / 2f};
+    }
+
+    private float mapSx(int v) { return mapToScreen(v, 0)[0]; }
+
+    private float mapSy(int v) { return mapToScreen(0, v)[1]; }
     private View pvDot;
     /** 在预览画面上打一个落点十字，用来核对"是不是点飘了"。 */
-    private static final String[] SPACE_NAMES = {"画面", "屏幕"};
+    private static final String[] SPACE_NAMES = {"等比", "屏幕", "画面"};
     private int touchSpace = 0;
     private TextView pvSpaceChip;
 

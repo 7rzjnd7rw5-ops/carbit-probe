@@ -1,1 +1,1 @@
-{"versionCode":198,"versionName":"8.60","size":406001,"sha256":"d8e59f56a8c6a1960e3f08201073a4a5e973a6dc362bfbb1402f6f2447513dfb","url":"CarbitProbe.apk"}
+{"versionName":"8.62","versionCode":200,"file":"CarbitProbe-oss-8.62.apk","size":406001,"sha256":"bf891ce376c6b509991a572bd0735f5896b17fc3c7c94b75f2a33e002497d89c","note":"触摸坐标改为等比+居中映射（默认），修复不同分辨率手机点飘"}

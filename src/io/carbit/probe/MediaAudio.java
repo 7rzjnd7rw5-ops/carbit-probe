@@ -78,7 +78,13 @@ public class MediaAudio {
         // 等于给蓝牙又加了一秒缓冲，延迟主要来自这里。改成「约 150ms 或 2 倍最小缓冲」，
         // 宁可偶发欠载也不要堆延迟（欠载由上层丢旧帧兜底）。
         int framePerMs = Math.max(1, rate * (bits == 8 ? 1 : 2) * channels / 1000);
-        int buf = Math.max(minBuf * 2, framePerMs * 150);
+        // 12-01：蓝牙首播卡顿的根因之一 —— A2DP 链路刚建起来时代码要在编码器里缓 100~300ms 才开始稳定出流，
+        // 150ms 的缓冲一上来就顶满，WRITE_NON_BLOCKING 直接丢包（之后再也不会，所以只有"第一次"卡）。
+        // 蓝牙通路单独给 400ms 缓冲并预灌静音，扬声器通路仍保持 150ms 的低延迟。
+        if (am == null) am = (AudioManager) MainActivity.appCtx.getSystemService(Context.AUDIO_SERVICE);
+        boolean btOut = willUseBluetooth();
+        int buf = btOut ? Math.max(minBuf * 4, framePerMs * 400)
+                        : Math.max(minBuf * 2, framePerMs * 150);
         AudioTrack t = new AudioTrack.Builder()
                 .setAudioAttributes(new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -93,12 +99,16 @@ public class MediaAudio {
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build();
         track = t;
-        try { t.play(); } catch (Throwable e) { log("AudioTrack play 失败 " + e); }
         try {
-            am = (AudioManager) MainActivity.appCtx.getSystemService(Context.AUDIO_SERVICE);
             watchDevices();
             boundDevId = -1;
+            // 12-01：先选路再 play。原来是 play() 后才 setPreferredDevice，首帧一定先出声到扬声器、
+            // 半秒后再跳到蓝牙，听感就是"开头一顿"。
             applyRoute("创建音轨");
+            if (btOut) prefillSilence(t, buf / 2);
+            t.play();
+        } catch (Throwable e) { log("AudioTrack play 失败 " + e); }
+        try {
             int vol = am.getStreamVolume(AudioManager.STREAM_MUSIC);
             int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
             if (vol * 3 < max) {
@@ -107,7 +117,38 @@ public class MediaAudio {
             }
             // 不申请 AUDIOFOCUS_GAIN：会 pause 掉正被 CarLife 采集的音乐 = 自己掐音源
         } catch (Throwable e) { log("音量处理异常 " + e); }
-        log("本机音频输出就绪 " + rate + "Hz / " + channels + "ch / " + bits + "bit");
+        log("本机音频输出就绪 " + rate + "Hz / " + channels + "ch / " + bits + "bit"
+                + " 缓冲=" + (buf * 1000 / Math.max(1, framePerMs)) + "ms" + (btOut ? "（蓝牙通路）" : ""));
+    }
+
+    /** 当前档位/自动策略下，最终会选到蓝牙输出吗（决定要不要用大缓冲）。 */
+    private static boolean willUseBluetooth() {
+        if (am == null) return false;
+        try {
+            AudioDeviceInfo[] outs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+            boolean hasBt = false, hasWired = false;
+            for (AudioDeviceInfo di : outs) {
+                int t = di.getType();
+                if (t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || t == AudioDeviceInfo.TYPE_BLE_HEADSET
+                        || t == AudioDeviceInfo.TYPE_BLE_SPEAKER || t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) hasBt = true;
+                if (t == AudioDeviceInfo.TYPE_USB_HEADSET || t == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                        || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES) hasWired = true;
+            }
+            if (routePref == 2) return hasBt;
+            if (routePref == 1) return false;
+            // 自动档：有线/蓝牙优先于扬声器，有线优先级更高
+            return hasBt && !hasWired;
+        } catch (Throwable t) { return false; }
+    }
+
+    /** 首播预灌静音：让 A2DP 编码器先攒够一屏数据，避免头几十毫秒连续欠载（听感是"咔咔"）。 */
+    private static void prefillSilence(AudioTrack t, int bytes) {
+        try {
+            int n = Math.max(1024, bytes & ~3);
+            byte[] z = new byte[n];
+            int w = t.write(z, 0, n, AudioTrack.WRITE_BLOCKING);
+            log("蓝牙首播预灌静音 " + n + "B（写入 " + w + "）");
+        } catch (Throwable e) { log("预灌静音失败 " + e); }
     }
 
     private static Handler routeHandler;
@@ -200,7 +241,7 @@ public class MediaAudio {
     /** 本机试听：1.5 秒 440Hz 正弦，确认当前路由通路本身能出声（与 CarLife 无关）。 */
     public static synchronized void playTestTone(int ms) {
         try {
-            if (track == null) ensure(44100, 2, 16);
+            if (track == null) ensure(48000, 2, 16);
             AudioTrack t = track;
             if (t == null) { log("试听失败：音轨为空"); return; }
             int rate = curRate;
@@ -249,7 +290,8 @@ public class MediaAudio {
     public static void writePcm(byte[] pcm) {
         AudioTrack t = track;
         if (t == null || pcm == null || pcm.length == 0) {
-            if (t == null) ensure(44100, 2, 16);
+            // 12-01：兜底也按 CarLife 常见的 48k 建，别用 44.1k 猜一个再被真实参数重建（那一下就是首播的"咯噔"）
+            if (t == null) ensure(48000, 2, 16);
             return;
         }
         try {
