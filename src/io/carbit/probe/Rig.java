@@ -163,15 +163,28 @@ public final class Rig {
         }
         rvCarFrame = p;
         rvCarMs = System.currentTimeMillis();
+        int srcW = H264Preview.videoW(0), srcH = H264Preview.videoH(0);
+        int dw = FakeHu.targetW, dh = FakeHu.targetH;   // 仪表在 RV_CONFIG_CAPTURE 里要的尺寸
+        boolean sizeMismatch = srcW > 0 && srcH > 0 && dw > 0 && dh > 0 && (srcW != dw || srcH != dh);
+        // 8.72：透传直送 CarWith 原始流。如果源尺寸和仪表要的不一致（1024x576 → 800x480），
+        // 仪表解码器按 800x480 分帧缓冲去解 1024x576 的码流，就是 17:18 那份 RR500S 日志里的"花屏"。
+        // 遇到这种情况自动改用转码，把画面缩到仪表要的尺寸，不再硬直传。
+        if (!txMode && sizeMismatch && !txAutoTried) {
+            txAutoTried = true;
+            if (slog != null) slog.line("· 透传尺寸 " + srcW + "x" + srcH + " ≠ 仪表要求 " + dw + "x" + dh
+                    + " → 本轮自动改用转码（直传会花屏）");
+            Transcode.setCsd(rvSpsPps);
+            Transcode.setSrcSize(srcW, srcH);
+            if (Transcode.start(dw, dh, rvBitrate > 0 ? rvBitrate : 4194304, slog)) txMode = true;
+        }
         if (txMode) {
-            // 8.70：解码器/编码器的尺寸必须等于 CarWith 真实出流尺寸（1024x576），
-            // 否则解码器会 FORMAT_CHANGED 换尺寸、往按 800x480 建的编码器 Surface 里灌，
-            // 编码器直接不吐数据——就是日志里「解出 75 / 编出 0 / 仪表 0 帧」那种。
-            int sw = H264Preview.videoW(0), sh = H264Preview.videoH(0);
-            if (sw > 0 && sh > 0 && Transcode.isOn()
-                    && (Transcode.curW() != sw || Transcode.curH() != sh)) {
+            // 8.72：编码器固定按"仪表要的尺寸"建，解码器带 csd（真实出流尺寸），由解码器缩到 Surface。
+            // 8.70 是把编解码器对齐到源尺寸（1024x576），结果送给 800x480 的仪表还是错尺寸。
+            if (dw > 0 && dh > 0 && Transcode.isOn()
+                    && (Transcode.curW() != dw || Transcode.curH() != dh)) {
                 Transcode.setCsd(rvSpsPps);
-                Transcode.restartForSize(sw, sh, rvBitrate > 0 ? rvBitrate : 4194304, slog);
+                Transcode.setSrcSize(srcW, srcH);
+                Transcode.restartForSize(dw, dh, rvBitrate > 0 ? rvBitrate : 4194304, slog);
             }
             // 转码模式：源帧交给解码器，出来的新帧由 onTxFrame 回灌队列。
             // feed 返回 false（通路没起来/中途炸了）就落回下面的透传，画面不会断。
@@ -220,6 +233,8 @@ public final class Rig {
 
     /** 8.53：推流模式。false=透传（CarWith 编好的帧原样转发，默认），true=转码（解到 Surface 再重编）。 */
     public static volatile boolean txMode = false;
+    /** 8.72：本轮是否已经因为"透传尺寸对不上仪表"自动切过一次转码，避免反复起停。 */
+    private static volatile boolean txAutoTried = false;
     private static long rvTxFrames;
 
     /** 转码通路出来的帧回灌到同一条待取队列，仪表那边完全感知不到模式差别。 */
@@ -705,9 +720,13 @@ public final class Rig {
 
         // 8.53：转码模式在这时候把编解码器拉起来，尺寸先用仪表要求的 1024x608
         rvTxFrames = 0;
+        txAutoTried = false;
         if (txMode) {
-            int w = cfgW > 0 ? cfgW : 1024, h = cfgH > 0 ? cfgH : 608;
+            // 8.72：尺寸优先用仪表在 RV_CONFIG_CAPTURE 里要的，没有才退回配置/默认值
+            int w = FakeHu.targetW > 0 ? FakeHu.targetW : (cfgW > 0 ? cfgW : 1024);
+            int h = FakeHu.targetH > 0 ? FakeHu.targetH : (cfgH > 0 ? cfgH : 608);
             Transcode.setCsd(rvSpsPps);
+            Transcode.setSrcSize(H264Preview.videoW(0), H264Preview.videoH(0));
             if (!Transcode.start(w, h, rvBitrate > 0 ? rvBitrate : 4194304, lg)) txMode = false;
         }
     }

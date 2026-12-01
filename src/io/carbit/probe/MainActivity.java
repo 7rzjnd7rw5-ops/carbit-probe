@@ -2352,7 +2352,11 @@ public class MainActivity extends Activity implements Net.Log {
      */
     private float[] mapToScreen(int vx, int vy) {
         int sw = screenW(), sh = screenH();
-        int vw = Math.max(1, FakeHu.targetW), vh = Math.max(1, FakeHu.targetH);
+        // 8.72：这里以前拿 FakeHu.targetW/targetH（仪表声明尺寸，默认 800x480）当"视频宽度"用，
+        // 而传进来的是视频空间坐标（SPS 实测 1024x576）→ 比例被放大 1202/800=1.5 倍，
+        // 落点整体右移、越靠右偏得越多。17:18 那份 RR500S 日志里 1202x713 屏、画面 (621,184)
+        // 被算到 (933,273)，实测就是"有点偏右"。改成用真实视频尺寸，这层换算就和机型无关。
+        int vw = Math.max(1, touchW()), vh = Math.max(1, touchH());
         if (touchSpace == 2) return new float[]{vx, vy};
         if (touchSpace == 1) return new float[]{vx * sw / (float) vw, vy * sh / (float) vh};
         float s = Math.min(sw / (float) vw, sh / (float) vh);

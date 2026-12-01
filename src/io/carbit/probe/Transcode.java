@@ -48,6 +48,10 @@ public final class Transcode {
     private static volatile byte[] csdPs;
     public static void setCsd(byte[] ps) { if (ps != null && ps.length > 0) csdPs = ps; }
 
+    /** 8.72：源流真实尺寸（SPS 实测）。编码器按仪表尺寸建，解码器按这个尺寸建，由解码器缩到 Surface。 */
+    public static volatile int srcW, srcH;
+    public static void setSrcSize(int w, int h) { if (w > 0 && h > 0) { srcW = w; srcH = h; } }
+
     /** 8.70：发现真实出流尺寸和编解码器尺寸不一致时，按真实尺寸重开一路（有次数上限，防抖）。 */
     public static synchronized void restartForSize(int w, int h, int br, Net.Log lg) {
         if (restarts >= 2) return;
@@ -97,7 +101,8 @@ public final class Transcode {
             encSurface = enc.createInputSurface();
             enc.start();
 
-            MediaFormat dff = MediaFormat.createVideoFormat("video/avc", width, height);
+            int dwDec = srcW > 0 ? srcW : width, dhDec = srcH > 0 ? srcH : height;
+            MediaFormat dff = MediaFormat.createVideoFormat("video/avc", dwDec, dhDec);
             byte[] csd = csdPs;
             if (csd != null && csd.length > 0) {
                 try { dff.setByteBuffer("csd-0", java.nio.ByteBuffer.wrap(csd)); } catch (Throwable ignored) { }
