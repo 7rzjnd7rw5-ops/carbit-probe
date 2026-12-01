@@ -99,7 +99,30 @@ public class FakeHu {
      * 而 0 模式下 11-26 19:22 那轮实测正常：119 包 / 825568 B，AudioTrack 播 117 包。
      * 代价是导航播报可能没声（见上），需要导航时长按「输出:xxx」临时切回 1。
      */
-    public static volatile int AUDIO_MODE = 0;
+    /**
+     * 8.78：默认改成 1（本机播）。理由很硬：无极这几台车的仪表根本没有喇叭，
+     * 走通道(0)等于把声音交给一个没有扬声器的车机 —— 必然静音。1 模式下 CarLife 不做音频重定向，
+     * 音乐/导航播报/VR 全部留在手机本地，从手机扬声器或有线/蓝牙耳机出。
+     * 设置页「声音输出」可一键切回 0 做对比，选择会存盘，重启不丢。
+     */
+    public static volatile int AUDIO_MODE = 1;
+
+    /** 8.78：从本地配置读音频模式（MainActivity 启动时调用一次）。 */
+    public static void loadAudioMode(android.content.Context c) {
+        try {
+            AUDIO_MODE = c.getSharedPreferences("rig", 0).getInt("audioMode", 1);
+        } catch (Throwable ignored) { }
+    }
+
+    /** 8.78：给界面/日志用的一句话说明。 */
+    public static String audioModeDesc() {
+        return AUDIO_MODE == 1 ? "手机本机播（扬声器/有线/蓝牙耳机）" : "走车机通道（仪表没喇叭，等于没声）";
+    }
+
+    public static void saveAudioMode(android.content.Context c, int m) {
+        AUDIO_MODE = m;
+        try { c.getSharedPreferences("rig", 0).edit().putInt("audioMode", m).apply(); } catch (Throwable ignored) { }
+    }
     private boolean audioInitDone;
     private boolean previewPausedLogged;
     private int audioPackets;
@@ -563,7 +586,8 @@ public class FakeHu {
                         log("← TTS type=" + type + " 无长度帧 " + buf.length + "B 头 " + hex(buf, 32)
                                 + (txt == null ? "" : "  文本=\"" + txt + "\""));
                     }
-                    if (txt != null) speak(txt);
+                    if (txt != null && AUDIO_MODE == 0) speak(txt);
+                    else if (txt != null) log("· 本机播模式，播报交给 CarLife 自己念，这里不重复出声");
                     continue;
                 }
                 byte[] pl = new byte[len];
@@ -803,7 +827,8 @@ public class FakeHu {
             byte[] list = concat(pbInt(1, 1), pbStr(2, item));
             sendCmd(HU_FEATURE_CONFIG_RESPONSE, list);
             log("→ HU_FEATURE_CONFIG_RESPONSE AUDIO_TRANSMISSION_MODE=" + AUDIO_MODE
-                    + (AUDIO_MODE == 1 ? "（CarLife 自己留本机播）" : "（PCM 走通道，本机 AudioTrack 放）"));
+                    + (AUDIO_MODE == 1 ? "（本机播：声音从手机扬声器/耳机出，仪表没喇叭就该这样）"
+                                       : "（走通道：PCM 到本机 AudioTrack 再放到手机扬声器/耳机）"));
         } catch (Throwable t) { log("× 配置发送失败 " + t); }
     }
 

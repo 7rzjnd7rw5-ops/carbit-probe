@@ -747,6 +747,7 @@ public class MainActivity extends Activity implements Net.Log {
         // 8.53：panel 早已不挂到界面上（见文件末尾那段注释），8.52 塞在 panel 里的切换按钮根本看不见。
         // 所以挪到主屏这条空胶囊带里——就在预览框下面、日志上面，一抬手就能按。
         try { silentHalfMode = getSharedPreferences("rig", MODE_PRIVATE).getBoolean("silentHalf", true); } catch (Throwable ignored) { }
+        FakeHu.loadAudioMode(this);
         silentModeBtn = new Button(this);
         silentModeBtn.setAllCaps(false);
         silentModeBtn.setTextSize(11.5f);
@@ -1020,6 +1021,29 @@ public class MainActivity extends Activity implements Net.Log {
         adoptIntoBox(bufDepthBtn, btnBox);
         adoptIntoBox(txModeBtn, btnBox);
 
+        // ── 8.78 声音输出：这几台车的仪表没有喇叭，声音必须留在手机（扬声器/有线/蓝牙耳机） ──
+        final Button audioBtn = new Button(this);
+        audioBtn.setAllCaps(false);
+        audioBtn.setTextSize(13);
+        audioBtn.setGravity(Gravity.CENTER);
+        audioBtn.setTextColor(0xFFCFE7FF);
+        audioBtn.setBackground(roundBg(0xFF1B2430, 10, 0xFF2E3D4C));
+        refreshAudioBtn(audioBtn);
+        audioBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                int m = FakeHu.AUDIO_MODE == 1 ? 0 : 1;
+                FakeHu.saveAudioMode(MainActivity.this, m);
+                refreshAudioBtn(audioBtn);
+                line("· 声音输出 → " + FakeHu.audioModeDesc() + "（已存盘，" + (fakeHu != null ? "已重发配置，本轮生效" : "下次开投屏生效") + "）");
+                if (fakeHu != null) fakeHu.resendFeatureConfig();
+            }
+        });
+        LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+        aLp.topMargin = dp(6);
+        btnBox.addView(audioBtn, aLp);
+
+
         // 8.68：假车机（单机取流）也收进设置页，主界面不再需要专门为它留位置
         final Button fakeHuBtn = new Button(this);
         fakeHuBtn.setAllCaps(false);
@@ -1093,6 +1117,14 @@ public class MainActivity extends Activity implements Net.Log {
         });
 
         return page;
+    }
+
+    /** 8.78：声音输出按钮文案。 */
+    private void refreshAudioBtn(Button b) {
+        if (b == null) return;
+        b.setText(FakeHu.AUDIO_MODE == 1
+                ? "声音输出：手机本机播（扬声器/耳机）"
+                : "声音输出：走车机通道（这台车没喇叭，多半没声）");
     }
 
     /** 每秒刷新“本轮体检”一行：告诉用户什么时候可以点下一个变体。 */
