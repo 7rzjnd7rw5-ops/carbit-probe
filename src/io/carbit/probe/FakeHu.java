@@ -548,8 +548,23 @@ public class FakeHu {
                 int type = ((head[8] & 0xff) << 24) | ((head[9] & 0xff) << 16)
                         | ((head[10] & 0xff) << 8) | (head[11] & 0xff);
                 if (len <= 0 || len > 1024 * 1024) {
-                    log("× TTS 头异常 len=" + len + " type=" + type + " 头 " + hex(head, 12) + "（这行发我，我按真实格式改）");
-                    break;
+                    // 8.77：这条通道的包长字段实测恒为 0（type 固定在 [8..11]），照 12 字节头去读长度永远读不出来。
+                    // 改成"有多少读多少"，一边打 hex 一边试着当文本解：导航播报很可能就是把一段文本丢给我们，
+                    // 由车机侧念（真车机有自己的 TTS 引擎）。解出文本就用手机 TTS 念出来，先让车上有声音。
+                    byte[] buf = readAvailable(in, 2048, 350);
+                    if (buf == null || buf.length == 0) {
+                        log("× TTS 连接没数据了（len=0 type=" + type + "）");
+                        break;
+                    }
+                    ttsBytes += buf.length;
+                    n++;
+                    String txt = printable(buf);
+                    if (n <= 8 || txt != null) {
+                        log("← TTS type=" + type + " 无长度帧 " + buf.length + "B 头 " + hex(buf, 32)
+                                + (txt == null ? "" : "  文本=\"" + txt + "\""));
+                    }
+                    if (txt != null) speak(txt);
+                    continue;
                 }
                 byte[] pl = new byte[len];
                 if (!readFully(in, pl, len)) break;
@@ -563,6 +578,71 @@ public class FakeHu {
                 else if (n <= 3) log("· TTS 包 type=" + type + " 未识别（不是 196609/196610~196616），先丢；把日志发我加映射");
             }
         } catch (Throwable t) { log("TTS 读结束: " + t); }
+    }
+
+    /** 8.77：把当前 socket 里已经到达的字节读出来（最多 max 个，等到 timeout 为止）。 */
+    private static byte[] readAvailable(InputStream in, int max, long timeoutMs) {
+        long end = System.currentTimeMillis() + timeoutMs;
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        try {
+            while (System.currentTimeMillis() < end && bo.size() < max) {
+                int av = in.available();
+                if (av > 0) {
+                    byte[] t = new byte[Math.min(av, max - bo.size())];
+                    int r = in.read(t);
+                    if (r <= 0) break;
+                    bo.write(t, 0, r);
+                } else {
+                    if (bo.size() > 0) break;      // 已经读到一段，就先交出去
+                    Thread.sleep(20);
+                }
+            }
+        } catch (Throwable ignored) { }
+        return bo.size() == 0 ? null : bo.toByteArray();
+    }
+
+    /** 8.77：判一段字节是不是"可读文本"（UTF-8）。导航播报词就是这种包。 */
+    private static String printable(byte[] b) {
+        if (b == null || b.length < 4) return null;
+        String s;
+        try { s = new String(b, "UTF-8"); } catch (Throwable t) { return null; }
+        int good = 0, total = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            total++;
+            if ((c >= 0x20 && c < 0x7f) || (c >= 0x4e00 && c <= 0x9fff) || c == '，' || c == '。'
+                    || c == '、' || c == '：' || c == '！' || c == '？' || c == '\n' || c == ' ') good++;
+        }
+        if (total == 0 || good < total * 0.9) return null;
+        String t = s.trim();
+        if (t.length() < 4) return null;
+        return t.length() > 120 ? t.substring(0, 120) : t;
+    }
+
+    /** 8.77：手机自己念导航播报（车机侧只拿到文本，真车机也是这么做的）。 */
+    private static android.speech.tts.TextToSpeech ttsEngine;
+    private static boolean ttsReady;
+
+    private void speak(final String txt) {
+        try {
+            if (ttsEngine == null) {
+                ttsEngine = new android.speech.tts.TextToSpeech(ctx, new android.speech.tts.TextToSpeech.OnInitListener() {
+                    @Override public void onInit(int status) {
+                        if (status != android.speech.tts.TextToSpeech.SUCCESS) { log("× 手机 TTS 初始化失败 status=" + status); return; }
+                        try {
+                            ttsEngine.setLanguage(java.util.Locale.CHINA);
+                            ttsReady = true;
+                            log("· 手机 TTS 就绪，导航播报改由本机念");
+                        } catch (Throwable t) { log("× 手机 TTS 设语言失败 " + t); }
+                    }
+                });
+                log("· 收到导航播报文本，正在初始化手机 TTS：\"" + txt + "\"");
+                return;   // 初始化是异步的，这一包先不念
+            }
+            if (!ttsReady) return;
+            ttsEngine.speak(txt, android.speech.tts.TextToSpeech.QUEUE_ADD, null, "nav" + System.currentTimeMillis());
+            log("▶ 播报：" + txt);
+        } catch (Throwable t) { log("× 播报失败 " + t); }
     }
 
     /** 196609=参数包{CarlifeMusicInit}，196610=音频数据包{12B 包头+PCM} */
