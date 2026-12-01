@@ -110,7 +110,8 @@ public class MainActivity extends Activity implements Net.Log {
         line(TouchBridgeService.ready() ? "· 触摸注入：无障碍已就绪（能点输入法键盘）"
                 : ("· 触摸注入：无障碍没开 —— " + accessibilityState()));
 
-        line("目标车: VOGE DS625X　modelid " + Proto.DASH_MODEL_ID + "　sn " + Proto.DASH_SN);
+        line("目标车: " + Proto.modelName(Proto.DASH_MODEL_ID) + "　modelid " + Proto.DASH_MODEL_ID
+                + "　sn " + Proto.DASH_SN + "　热点 " + Proto.DASH_SSID);
         line("流程：先在系统 Wi-Fi 里连上仪表（Wi-Fi Direct 组网或仪表热点）→ 扫描 → 探针 → 监听");
 
 
@@ -1508,8 +1509,14 @@ public class MainActivity extends Activity implements Net.Log {
         bootAutoDone = true;   // 一旦开始（手动或自检命中），启动轮询就收手
         // 联动：还没和仪表组网，就先直连，连上后自动接着开流（一个动作走到底）
         if (!p2pReady && foundHost == null) {
-            // 8.63：已在仪表网段（或手动选了车型）就跳过 P2P，直接连网关开流
+            // 8.63：手动选了车型就直接连；8.64：自动模式先探网关端口，命中再进来
             if (!adoptDashNet()) {
+                if (dashGen == 0 && probeDashNet(new Runnable() {
+                    @Override public void run() { doStartAll(); }
+                })) {
+                    line("· 正在探仪表网关端口，命中后自动接着开投屏");
+                    return;
+                }
                 line("");
                 if (directBusy) {
                     // 直连已经在跑（可能是权限弹窗刚回来那一下发起的）：连上就自动投，不用再点第二下
@@ -1792,6 +1799,85 @@ public class MainActivity extends Activity implements Net.Log {
         return null;
     }
 
+    /** 8.64：任意 wlan/p2p/ap 介面上的 IPv4（不看网段，网段未知的车型靠它猜网关）。 */
+    private String anyWlanIp() {
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> en =
+                    java.net.NetworkInterface.getNetworkInterfaces();
+            if (en == null) return null;
+            while (en.hasMoreElements()) {
+                java.net.NetworkInterface ni = en.nextElement();
+                if (ni == null || !ni.isUp()) continue;
+                String nm = ni.getName();
+                if (nm == null || !(nm.startsWith("wlan") || nm.startsWith("p2p") || nm.startsWith("ap"))) continue;
+                java.util.Enumeration<java.net.InetAddress> as = ni.getInetAddresses();
+                while (as.hasMoreElements()) {
+                    java.net.InetAddress a = as.nextElement();
+                    if (!(a instanceof java.net.Inet4Address)) continue;
+                    String ip = a.getHostAddress();
+                    if (ip.startsWith("127.")) continue;
+                    return ip;
+                }
+            }
+        } catch (Throwable ignored) { }
+        return null;
+    }
+
+    /** 8.64：把网关上的仪表端口扫一遍，返回第一个通的端口号，全不通返回 0。 */
+    private int probeDashPorts(String gw) {
+        for (int p : Proto.DASH_PROBE_PORTS) {
+            if (Net.portOpen(gw, p, 700)) return p;
+        }
+        return 0;
+    }
+
+    private volatile boolean dashProbing;
+
+    /**
+     * 8.64：网关自动认——不再只看 192.168.0./192.168.13. 两个写死的段，
+     * 而是拿本机 wlan 地址推网关（x.y.z.1）再扫端口，通一个就认这台是仪表。
+     * 命中后在 UI 线程回调 hit。全部不通就只留一条探测日志，不阻断组网流程。
+     */
+    private boolean probeDashNet(final Runnable hit) {
+        if (dashProbing) return true;
+        dashProbing = true;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    final String self = anyWlanIp();
+                    if (self == null) {
+                        ui.post(new Runnable() { @Override public void run() {
+                            line("· 网关探测：本机没有 wlan IPv4（还没连上仪表热点？）");
+                        } });
+                        return;
+                    }
+                    final String gw = Proto.gatewayOf(self);
+                    final int port = probeDashPorts(gw);
+                    ui.post(new Runnable() { @Override public void run() {
+                        if (port > 0) {
+                            p2pReady = true;
+                            if (foundHost == null) foundHost = gw;
+                            if (ipField != null) ipField.setText(foundHost);
+                            line("· 网关探测：本机 " + self + " → " + gw + " 端口 " + port
+                                    + " 通 → 直接连（" + Proto.modelName(Proto.DASH_MODEL_ID) + "）");
+                            if (hit != null) hit.run();
+                        } else {
+                            line("· 网关探测：本机 " + self + " → " + gw
+                                    + " 的 " + Proto.DASH_PROBE_PORTS.length + " 个仪表端口全不通"
+                                    + "（可能不在仪表网段，或仪表还没开投屏）");
+                        }
+                    } });
+                } catch (Throwable t) {
+                    final String m = String.valueOf(t);
+                    ui.post(new Runnable() { @Override public void run() { line("· 网关探测异常：" + m); } });
+                } finally {
+                    dashProbing = false;
+                }
+            }
+        }, "dashprobe").start();
+        return true;
+    }
+
     private volatile int dashGen;   // 0=自动 1=25款(192.168.0.1) 2=老款(192.168.13.1)
 
     private TextView[] genChips;
@@ -1845,13 +1931,20 @@ public class MainActivity extends Activity implements Net.Log {
             return;
         }
         wifiOffTicks = 0;
-        // 8.63：已经在仪表热点网段（25 款 192.168.0.x / 老款 192.168.13.x）就不用再组网，直接开
-        if (adoptDashNet()) {
-            bootAutoDone = true;
-            line("");
-            line("· 启动自检：已在仪表网段 → 不用点，直接开投屏");
-            setRun("✓ 启动自检命中，正在开投屏…", C_OK);
-            doStartAll();
+        // 8.64：先按本机网段 + 端口探测认仪表，认出来就不用组网直接开；
+        // 探测在后台跑，这一轮先让出去，没命中下一轮（3 秒后）继续
+        if (!p2pReady && foundHost == null && dashGen == 0 && probeDashNet(new Runnable() {
+            @Override public void run() {
+                if (bootAutoDone || wasStreaming) return;
+                bootAutoDone = true;
+                line("");
+                line("· 启动自检：网关就是仪表 → 不用点，直接开投屏");
+                setRun("✓ 启动自检命中，正在开投屏…", C_OK);
+                doStartAll();
+            }
+        })) {
+            if (p2pReady) return;
+            ui.postDelayed(new Runnable() { @Override public void run() { bootPoll(); } }, 3000);
             return;
         }
         if (bootPollTick++ >= 30) {

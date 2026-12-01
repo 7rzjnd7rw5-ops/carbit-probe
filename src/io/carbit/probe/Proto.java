@@ -152,6 +152,25 @@ public final class Proto {
         return null;
     }
 
+    /** 任意 IPv4 推网关：x.y.z.ip → x.y.z.1（网段未知的车型也能试）。 */
+    public static String gatewayOf(String ip) {
+        if (ip == null) return null;
+        int i = ip.lastIndexOf('.');
+        if (i <= 0) return null;
+        return ip.substring(0, i) + ".1";
+    }
+
+    /** 仪表侧值得一试的端口：谁通不一定，扫一遍就知道这台的网段对不对。 */
+    public static final int[] DASH_PROBE_PORTS = {10921, 10920, 10710, 10711, 10930};
+
+    /** 按扫码得到的 modelid 认车型（认不出就如实显示未知）。 */
+    public static String modelName(String modelId) {
+        if (modelId == null) return "未知车型";
+        if ("37604".equals(modelId)) return "无极 250GT（2024/25 款，热点 VOGE-5G-）";
+        if ("45103".equals(modelId)) return "无极 DS625X（VOGE-）";
+        return "未登记车型(" + modelId + ")";
+    }
+
     private Proto() {
     }
 
