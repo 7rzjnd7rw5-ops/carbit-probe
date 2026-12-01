@@ -190,9 +190,14 @@ public class FakeHu {
      *   3) 尺寸真的变了 → 记下新的 targetW/targetH，让在跑的实例重建编码器，
      *      后面再发 VIDEO_ENCODER_INIT 就用新尺寸向 CarWith 要流。
      */
+    /** 8.74：这个尺寸是不是仪表自己声明过的（RV_CONFIG_CAPTURE）。没声明过就只是我们的默认值，
+     *  不能当成"仪表要求"，否则会把 1024x576 的正常码流误判成尺寸不符、白跑一趟转码。 */
+    public static volatile boolean dashDeclared = false;
+
     public static void onDashSize(int w, int h) {
         if (w <= 0 || h <= 0) return;
         if (w < 320 || h < 240 || w > 4096 || h > 4096) return;
+        dashDeclared = true;
         if (Math.abs(w - VIDEO_W) <= SIZE_TOL && Math.abs(h - VIDEO_H) <= SIZE_TOL) return;
         if (targetW == w && targetH == h) return;
         int ow = targetW, oh = targetH;

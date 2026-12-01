@@ -1625,10 +1625,13 @@ public class MainActivity extends Activity implements Net.Log {
         } else if (previewOn) {
             stopPreviewNow("开始投屏，预览自动关闭（要打字时点预览或右下角「⌨ 打字」）");
         }
-        doFakeHu();
+        // 8.74：先把监听口占住，再拉 CarWith。17:51 那份日志暴露了顺序问题——先起假车机，
+        // CarWith 抢先绑走 10920/10921/10922，我们 3 秒重试完还是 EADDRINUSE，
+        // 仪表就永远连不进来（推给仪表恒 0、控制口 0 台）。
+        doRig();
         ui.postDelayed(new Runnable() {
-            @Override public void run() { doRig(); }
-        }, 2500);
+            @Override public void run() { doFakeHu(); }
+        }, 600);
     }
 
     private void doStopAll() {

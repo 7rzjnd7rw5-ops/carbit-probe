@@ -169,7 +169,10 @@ public final class Rig {
         // 8.72：透传直送 CarWith 原始流。如果源尺寸和仪表要的不一致（1024x576 → 800x480），
         // 仪表解码器按 800x480 分帧缓冲去解 1024x576 的码流，就是 17:18 那份 RR500S 日志里的"花屏"。
         // 遇到这种情况自动改用转码，把画面缩到仪表要的尺寸，不再硬直传。
-        if (!txMode && sizeMismatch && !txAutoTried) {
+        // 8.74：只有仪表真的声明过尺寸（RV_CONFIG_CAPTURE）才判定"尺寸不符"。没声明时
+        // targetW/H 只是我们的默认 1024x608，拿它当标准会把 1024x576 误判成不符，
+        // 17:51 那份日志就是这样白起了一次转码（而且转码 4 秒编出 0 帧）。
+        if (!txMode && sizeMismatch && !txAutoTried && FakeHu.dashDeclared) {
             txAutoTried = true;
             if (slog != null) slog.line("· 透传尺寸 " + srcW + "x" + srcH + " ≠ 仪表要求 " + dw + "x" + dh
                     + " → 本轮自动改用转码（直传会花屏）");
@@ -822,8 +825,12 @@ public final class Rig {
      *  这里开 SO_REUSEADDR 并重试 12 次（约 3 秒），给上一次会话留出释放时间；
      *  真绑不上就把原因写清楚，别再让人以为是仪表没连。 */
     private static ServerSocket bindHard(int port, Net.Log lg) throws Exception {
+        return bindHard(port, lg, 12);
+    }
+
+    private static ServerSocket bindHard(int port, Net.Log lg, int tries) throws Exception {
         Exception last = null;
-        for (int i = 0; i < 12; i++) {
+        for (int i = 0; i < tries; i++) {
             ServerSocket ss = null;
             try {
                 ss = new ServerSocket();
@@ -839,14 +846,15 @@ public final class Rig {
         }
         if (lg != null) lg.line("× 端口 " + port + " 绑不上（" + (last == null ? "?" : last.toString())
                 + "）—— 大概率是上一次的极享进程还活着占着这个口，"
-                + "到「设置 → 应用 → 极享 → 强行停止」再重开投屏");
+                + "到「设置 → 应用 → 极享 → 强行停止」再重开投屏"
+                + "（这个口也可能是 CarWith / CarLife 自己占着，那就必须让极享先开投屏" );
         if (last != null) throw last;
         throw new java.net.BindException("port " + port);
     }
 
     private void acceptPxcReverse() {
         try {
-            ServerSocket ss = bindHard(PXC_REVERSE_PORT, log);
+            ServerSocket ss = bindHard(PXC_REVERSE_PORT, log, 40);
             pxcRvsSs = ss;
             log.line("监听 :" + PXC_REVERSE_PORT + " 已就绪（仪表反连的 PXC 主控口）");
             while (running) {
@@ -875,7 +883,7 @@ public final class Rig {
     private void acceptPxcLegacy(final int port) {
         ServerSocket ss = null;
         try {
-            ss = bindHard(port, log);
+            ss = bindHard(port, log, 40);
             legacySs.add(ss);
             log.line("监听 :" + port + " 已就绪（仪表可能会在授权后连这里）");
             while (running) {
