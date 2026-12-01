@@ -118,6 +118,7 @@ public final class Transcode {
             ok = true; running = true;
             drainThread = new Thread(new Runnable() { @Override public void run() { drainLoop(); } }, "tx-drain");
             drainThread.start();
+            if (log != null) log.line("· 转码解码器按源 " + dwDec + "x" + dhDec + " 建（SPS 解析值），编码器 " + width + "x" + height);
             if (log != null) log.line("· 推流模式=转码：已起解码器 + 编码器（" + width + "x" + height
                     + " @" + fps + "，" + (bitrate / 1024) + "kbps CBR，Baseline，2 秒一个 IDR），零拷贝 Surface 通路");
             return true;
@@ -173,8 +174,16 @@ public final class Transcode {
                 if (i >= 0) {
                     decOut++;
                     dec.releaseOutputBuffer(i, true);   // true = 直接送到编码器那块 Surface
+                } else if (i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    // 8.76：解码器报出来的真实源尺寸，拿它纠正触控空间（SPS 解析可能读错）
+                    try {
+                        MediaFormat f = dec.getOutputFormat();
+                        int w = f.getInteger(MediaFormat.KEY_WIDTH);
+                        int h = f.getInteger(MediaFormat.KEY_HEIGHT);
+                        H264Preview.forceSize(w, h, "解码器实测源尺寸");
+                    } catch (Throwable ignored) { }
                 } else {
-                    break;                              // INFO_TRY_AGAIN / FORMAT_CHANGED 都不需要额外处理
+                    break;
                 }
             }
         } catch (Throwable ignored) { }

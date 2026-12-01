@@ -234,6 +234,17 @@ public class H264Preview {
 
     public static int videoW(int fallback) { return LAST_W > 0 ? LAST_W : fallback; }
 
+    /** 8.76：解码器自己报出来的尺寸才是唯一真相（SPS 解析有可能被我们读错）。
+     *  转码通道一拿到 OUTPUT_FORMAT，就把它当准，并且只在真变了的时候纠正一次。 */
+    public static void forceSize(int w, int h, String who) {
+        if (w <= 0 || h <= 0) return;
+        if (w == LAST_W && h == LAST_H) return;
+        int ow = LAST_W, oh = LAST_H;
+        LAST_W = w; LAST_H = h;
+        if (sink2 != null) sink2.log("· " + who + " " + w + "x" + h
+                + (ow > 0 ? ("（原来按 " + ow + "x" + oh + " 算，已改）") : "") + " —— 触控按这个换算");
+    }
+
     public static int videoH(int fallback) { return LAST_H > 0 ? LAST_H : fallback; }
 
     /**
@@ -247,9 +258,20 @@ public class H264Preview {
             if (sz == null) return;
             if (sz[0] >= 320 && sz[1] >= 240 && sz[0] <= 4096 && sz[1] <= 4096) {
                 LAST_W = sz[0]; LAST_H = sz[1];
-                if (sink2 != null) sink2.log("· CarWith 出流尺寸 " + sz[0] + "x" + sz[1] + "（触控坐标按此空间换算）");
+                if (sink2 != null) {
+                    sink2.log("· CarWith 出流尺寸 " + sz[0] + "x" + sz[1] + "（触控坐标按此空间换算，SPS 原始 "
+                            + hexHead(pkt, 24) + "）");
+                }
             }
         } catch (Throwable ignored) { }
+    }
+
+    /** 8.76：把 SPS 头几个字节打出来，方便核对我们对 SPS 的解析对不对。 */
+    private static String hexHead(byte[] b, int n) {
+        if (b == null) return "null";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < Math.min(n, b.length); i++) sb.append(String.format("%02x", b[i] & 0xff));
+        return sb.toString();
     }
 
     /** 由 MainActivity 注入一次性日志出口，避免这里依赖别的类 */
