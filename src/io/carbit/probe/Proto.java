@@ -136,6 +136,22 @@ public final class Proto {
     /** 仪表屏显示的 UUID。 */
     public static volatile String DASH_UUID = "CARBIT-EXAMPLE-UUID";
 
+    // ---- 8.63：仪表热点网段（25 款 = 192.168.0.x，老款 = 192.168.13.x）----
+    /** 仪表 AP 网段前缀。手机连上仪表热点后，本机 wlan 地址一定落在这几个前缀之一。 */
+    public static final String[] DASH_NET_PREFIXES = {"192.168.0.", "192.168.13."};
+    /** 25 款（2025 年款 VOGE 仪表）热点网关。 */
+    public static final String DASH_GW_25 = "192.168.0.1";
+    /** 老款仪表热点网关。 */
+    public static final String DASH_GW_OLD = "192.168.13.1";
+
+    /** 本机 IP 落在哪个仪表网段：返回该段网关，不在仪表网段返回 null。 */
+    public static String gatewayForSelf(String ip) {
+        if (ip == null) return null;
+        if (ip.startsWith("192.168.0.")) return DASH_GW_25;
+        if (ip.startsWith("192.168.13.")) return DASH_GW_OLD;
+        return null;
+    }
+
     private Proto() {
     }
 

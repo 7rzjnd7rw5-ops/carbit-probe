@@ -933,6 +933,47 @@ public class MainActivity extends Activity implements Net.Log {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         panel.addView(ipRow);
 
+        // ── 8.63 车型：自动按本机网段认；也可手动钉死（25 款=192.168.0.1，老款=192.168.13.1）──
+        LinearLayout genRow = new LinearLayout(this);
+        genRow.setOrientation(LinearLayout.HORIZONTAL);
+        genRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView genLabel = new TextView(this);
+        genLabel.setText("车型 ");
+        genLabel.setTextColor(Color.parseColor("#C7D0DB"));
+        genLabel.setTextSize(14);
+        genRow.addView(genLabel);
+        genChips = new TextView[GEN_NAMES.length];
+        for (int i = 0; i < GEN_NAMES.length; i++) {
+            final int idx = i;
+            TextView c = new TextView(this);
+            c.setText(GEN_NAMES[i]);
+            c.setTextSize(12);
+            c.setPadding(dp(12), dp(6), dp(12), dp(6));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            clp.rightMargin = dp(8);
+            c.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    dashGen = idx;
+                    saveDashPrefs();
+                    refreshGenChips();
+                    String gw = genGateway();
+                    if (gw != null) {
+                        foundHost = gw;
+                        p2pReady = false;
+                        if (ipField != null) ipField.setText(gw);
+                        line("· 车型切到「" + GEN_NAMES[idx] + "」，仪表地址钉为 " + gw);
+                    } else {
+                        line("· 车型切到「自动」，按本机网段认仪表（25 款 192.168.0.x / 老款 192.168.13.x）");
+                    }
+                }
+            });
+            genChips[i] = c;
+            genRow.addView(c, clp);
+        }
+        panel.addView(genRow);
+        refreshGenChips();
+
         panel.addView(iconRow(new int[]{IconBtn.LOOP, IconBtn.GEAR},
                 new String[]{"检查更新", "NAS 设置"},
                 new View.OnClickListener[]{
@@ -1467,16 +1508,19 @@ public class MainActivity extends Activity implements Net.Log {
         bootAutoDone = true;   // 一旦开始（手动或自检命中），启动轮询就收手
         // 联动：还没和仪表组网，就先直连，连上后自动接着开流（一个动作走到底）
         if (!p2pReady && foundHost == null) {
-            line("");
-            if (directBusy) {
-                // 直连已经在跑（可能是权限弹窗刚回来那一下发起的）：连上就自动投，不用再点第二下
-                directThenStart = true;
-                line("· 直连还在跑，连上就直接开投屏，不用再点");
+            // 8.63：已在仪表网段（或手动选了车型）就跳过 P2P，直接连网关开流
+            if (!adoptDashNet()) {
+                line("");
+                if (directBusy) {
+                    // 直连已经在跑（可能是权限弹窗刚回来那一下发起的）：连上就自动投，不用再点第二下
+                    directThenStart = true;
+                    line("· 直连还在跑，连上就直接开投屏，不用再点");
+                    return;
+                }
+                line("还没连上仪表 → 先自动直连，组网成功即自动开投屏");
+                doDirect(true);
                 return;
             }
-            line("还没连上仪表 → 先自动直连，组网成功即自动开投屏");
-            doDirect(true);
-            return;
         }
         line("");
         line("=== 开始投屏（假车机取流 → 投给仪表） ===");
@@ -1723,6 +1767,74 @@ public class MainActivity extends Activity implements Net.Log {
         return false;
     }
 
+    /** 8.63：本机在仪表热点网段上的 IPv4（wlan/p2p 介面），不在仪表网段返回 null。 */
+    private String dashLocalIp() {
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> en =
+                    java.net.NetworkInterface.getNetworkInterfaces();
+            if (en == null) return null;
+            while (en.hasMoreElements()) {
+                java.net.NetworkInterface ni = en.nextElement();
+                if (ni == null || !ni.isUp()) continue;
+                String nm = ni.getName();
+                if (nm == null || !(nm.startsWith("wlan") || nm.startsWith("p2p") || nm.startsWith("ap"))) continue;
+                java.util.Enumeration<java.net.InetAddress> as = ni.getInetAddresses();
+                while (as.hasMoreElements()) {
+                    java.net.InetAddress a = as.nextElement();
+                    if (!(a instanceof java.net.Inet4Address)) continue;
+                    String ip = a.getHostAddress();
+                    for (String p : Proto.DASH_NET_PREFIXES) {
+                        if (ip.startsWith(p)) return ip;
+                    }
+                }
+            }
+        } catch (Throwable ignored) { }
+        return null;
+    }
+
+    private volatile int dashGen;   // 0=自动 1=25款(192.168.0.1) 2=老款(192.168.13.1)
+
+    private TextView[] genChips;
+
+    /** 车型胶囊配色：选中高亮，未选中暗底。 */
+    private void refreshGenChips() {
+        if (genChips == null) return;
+        for (int i = 0; i < genChips.length; i++) {
+            TextView c = genChips[i];
+            if (c == null) continue;
+            boolean on = (i == dashGen);
+            c.setTextColor(on ? 0xFF0B1116 : 0xFFCFE7FF);
+            c.setBackground(roundBg(on ? 0xFF7FD1AE : 0xCC16212E, 12, on ? 0xFF7FD1AE : 0xFF3A4E63));        }
+    }
+
+    private static final String[] GEN_NAMES = {"自动", "25款", "老款"};
+
+    /** 手动指定车型时直连的网关；自动返回 null。 */
+    private String genGateway() {
+        if (dashGen == 1) return Proto.DASH_GW_25;
+        if (dashGen == 2) return Proto.DASH_GW_OLD;
+        return null;
+    }
+
+    /** 8.63：已在仪表网段 / 手动选了车型 → 直接定 host 跳过 P2P。命中返回 true。 */
+    private boolean adoptDashNet() {
+        String gw = genGateway();
+        if (gw == null) {
+            String self = dashLocalIp();
+            if (self == null) return false;
+            gw = Proto.gatewayForSelf(self);
+            if (gw == null) return false;
+            line("· 本机已在仪表网段（" + self + "）→ 直接连 " + gw + "，不做组网");
+        } else {
+            line("· 车型手动选定「" + GEN_NAMES[dashGen] + "」→ 直接连 " + gw);
+        }
+        p2pReady = true;
+        if (foundHost == null) foundHost = gw;
+        final String h = foundHost;
+        ui.post(new Runnable() { @Override public void run() { if (ipField != null) ipField.setText(h); } });
+        return true;
+    }
+
     private void bootPoll() {
         if (bootAutoDone || wasStreaming) return;
         updateWifiChip();
@@ -1733,6 +1845,15 @@ public class MainActivity extends Activity implements Net.Log {
             return;
         }
         wifiOffTicks = 0;
+        // 8.63：已经在仪表热点网段（25 款 192.168.0.x / 老款 192.168.13.x）就不用再组网，直接开
+        if (adoptDashNet()) {
+            bootAutoDone = true;
+            line("");
+            line("· 启动自检：已在仪表网段 → 不用点，直接开投屏");
+            setRun("✓ 启动自检命中，正在开投屏…", C_OK);
+            doStartAll();
+            return;
+        }
         if (bootPollTick++ >= 30) {
             line("· 启动自检：90 秒没查到仪表组网，先不自动扫（点「开始投屏」手动直连）");
             return;
@@ -2527,6 +2648,7 @@ public class MainActivity extends Activity implements Net.Log {
             Proto.DASH_MODEL_ID = p.getString("modelid", Proto.DASH_MODEL_ID);
             Proto.DASH_SN = p.getString("sn", Proto.DASH_SN);
             Proto.DASH_UUID = p.getString("uuid", Proto.DASH_UUID);
+            dashGen = p.getInt("gen", 0);
         } catch (Throwable ignored) { }
     }
 
@@ -2538,6 +2660,7 @@ public class MainActivity extends Activity implements Net.Log {
                     .putString("modelid", Proto.DASH_MODEL_ID)
                     .putString("sn", Proto.DASH_SN)
                     .putString("uuid", Proto.DASH_UUID)
+                    .putInt("gen", dashGen)
                     .apply();
         } catch (Throwable ignored) { }
     }
