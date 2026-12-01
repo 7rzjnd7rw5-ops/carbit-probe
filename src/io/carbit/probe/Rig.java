@@ -164,6 +164,14 @@ public final class Rig {
         rvCarFrame = p;
         rvCarMs = System.currentTimeMillis();
         if (txMode) {
+            // 8.70：解码器/编码器的尺寸必须等于 CarWith 真实出流尺寸（1024x576），
+            // 否则解码器会 FORMAT_CHANGED 换尺寸、往按 800x480 建的编码器 Surface 里灌，
+            // 编码器直接不吐数据——就是日志里「解出 75 / 编出 0 / 仪表 0 帧」那种。
+            int sw = H264Preview.videoW(0), sh = H264Preview.videoH(0);
+            if (sw > 0 && sh > 0 && Transcode.isOn()
+                    && (Transcode.curW() != sw || Transcode.curH() != sh)) {
+                Transcode.restartForSize(sw, sh, rvBitrate > 0 ? rvBitrate : 4194304, slog);
+            }
             // 转码模式：源帧交给解码器，出来的新帧由 onTxFrame 回灌队列。
             // feed 返回 false（通路没起来/中途炸了）就落回下面的透传，画面不会断。
             if (Transcode.feed(p)) { beat(); return; }

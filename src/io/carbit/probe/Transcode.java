@@ -30,11 +30,28 @@ public final class Transcode {
     private static int width = 1024, height = 608, fps = 28, bitrate = 2621440;
     private static long fedFrames, outFrames, dropIn, lastIdrAt, decOut, lastStatAt;
     private static long statFed, statOut, statDec, statDrop;
+    private static long startedAt;      // 8.70：这一路 Transcode 起来的时刻，给“编出 0”自愈用
+    private static int restarts;        // 8.70：因尺寸不一致重开的次数，最多 2 次
+    private static boolean sawFormat;
     private static byte[] csdHead;
     private static Net.Log log;
     private static final MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
 
     public static boolean isOn() { return ok; }
+
+    public static int curW() { return width; }
+
+    public static int curH() { return height; }
+
+    /** 8.70：发现真实出流尺寸和编解码器尺寸不一致时，按真实尺寸重开一路（有次数上限，防抖）。 */
+    public static synchronized void restartForSize(int w, int h, int br, Net.Log lg) {
+        if (restarts >= 2) return;
+        if (System.currentTimeMillis() - startedAt < 1500) return;
+        restarts++;
+        if (lg != null) lg.line("· 转码尺寸对齐：按 CarWith 实际 " + w + "x" + h + " 重开编解码器（第 "
+                + restarts + " 次）");
+        start(w, h, br, lg);
+    }
 
     private static String safeGet(MediaFormat f, String k) {
         try { if (f.containsKey(k)) return String.valueOf(f.getInteger(k)); } catch (Throwable ignored) { }
@@ -81,6 +98,7 @@ public final class Transcode {
             dec.start();
 
             fedFrames = 0; outFrames = 0; dropIn = 0; decOut = 0; csdHead = null;
+            startedAt = System.currentTimeMillis(); sawFormat = false;
             statFed = 0; statOut = 0; statDec = 0; statDrop = 0; lastStatAt = System.currentTimeMillis();
             lastIdrAt = 0;
             ok = true; running = true;
@@ -101,9 +119,11 @@ public final class Transcode {
         running = false; ok = false;
         Thread d = drainThread; drainThread = null;
         try { if (d != null && d != Thread.currentThread()) d.join(300); } catch (Throwable ignored) { }
-        try { if (dec != null) { dec.stop(); dec.release(); } } catch (Throwable ignored) { }
+        // 8.70：stop 抛异常时 release 一定要跑，否则一路泄漏一个 MediaCodec，
+        // 重开几次之后新编码器就再也吐不出帧（表现：解出 N / 编出 0）。
+        if (dec != null) { try { dec.stop(); } catch (Throwable ignored) { } try { dec.release(); } catch (Throwable ignored) { } }
         dec = null;
-        try { if (enc != null) { enc.stop(); enc.release(); } } catch (Throwable ignored) { }
+        if (enc != null) { try { enc.stop(); } catch (Throwable ignored) { } try { enc.release(); } catch (Throwable ignored) { } }
         enc = null;
         try { if (encSurface != null) encSurface.release(); } catch (Throwable ignored) { }
         encSurface = null;
@@ -150,6 +170,17 @@ public final class Transcode {
         while (running) {
             try {
                 long now = System.currentTimeMillis();
+                // 8.70：自愈——解码器在吃帧、编码器 4 秒一帧不吐，就认定这一路废了，
+                // 主动退回透传。以前这种情况会一直卡在「编出 0」，仪表拿不到画面就一直重连。
+                if (outFrames == 0 && fedFrames > 40 && now - startedAt > 4000) {
+                    if (log != null) log.line("× 转码 4 秒编出 0 帧（解出 " + decOut + "，参数集"
+                            + (sawFormat ? "已出" : "没出") + "，" + width + "x" + height
+                            + "）→ 自动退回透传，画面继续，只是不再重编码");
+                    ok = false; running = false;
+                    final Net.Log lg2 = log;
+                    new Thread(new Runnable() { @Override public void run() { stop(); } }, "tx-fallback").start();
+                    return;
+                }
                 if (now - lastIdrAt > 1000) {
                     lastIdrAt = now;
                     Bundle b = new Bundle();
@@ -173,6 +204,7 @@ public final class Transcode {
                     if (a != null) { byte[] t = new byte[a.remaining()]; a.get(t); bo.write(t, 0, t.length); }
                     if (b != null) { byte[] t = new byte[b.remaining()]; b.get(t); bo.write(t, 0, t.length); }
                     csdHead = bo.size() > 0 ? bo.toByteArray() : null;
+                    sawFormat = true;
                     if (log != null) log.line("· 转码输出参数集 " + (csdHead == null ? "无" : csdHead.length + "B")
                             + " profile=" + safeGet(f, MediaFormat.KEY_PROFILE)
                             + " level=" + safeGet(f, MediaFormat.KEY_LEVEL)
