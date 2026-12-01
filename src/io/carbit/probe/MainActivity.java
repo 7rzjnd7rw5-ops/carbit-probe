@@ -221,11 +221,19 @@ public class MainActivity extends Activity implements Net.Log {
 
     /** 宽撑满、高按给定比例算的容器：画面等比，不拉伸。 */
     static class AspectBox extends FrameLayout {
-        private final float ratioW, ratioH;
+        private float ratioW, ratioH;
         AspectBox(Context c, float w, float h) {
             super(c);
             ratioW = w; ratioH = h;
             setClipToPadding(false);
+        }
+        /** 8.75：比例要跟着真实视频尺寸走。以前写死 1024:608，遇到 1920x1080 的流，
+         *  画面被横向压扁，手指在预览上点的位置就和 CarWith 里的位置差一截（"飘逸"）。 */
+        void setRatio(float w, float h) {
+            if (w <= 0 || h <= 0) return;
+            if (Math.abs(w - ratioW) < 0.5f && Math.abs(h - ratioH) < 0.5f) return;
+            ratioW = w; ratioH = h;
+            requestLayout();
         }
         @Override protected void onMeasure(int widthSpec, int heightSpec) {
             int w = MeasureSpec.getSize(widthSpec);
@@ -399,6 +407,7 @@ public class MainActivity extends Activity implements Net.Log {
 
         // ── 黑框预览：宽撑满屏幕，高按 CarWith 实际出流比例 1024:608 等比算，不拉伸 ──
         AspectBox pvWrap = new AspectBox(this, 1024f, 608f);
+        pvWrapBox = pvWrap;
         pvWrap.setBackground(roundBg(0xFF0A0E13, 16, 0xFF243040));
         pvWrap.setClipToOutline(true);
         pvWrap.setOutlineProvider(new android.view.ViewOutlineProvider() {
@@ -573,6 +582,7 @@ public class MainActivity extends Activity implements Net.Log {
         pvWrap.setOnTouchListener(new View.OnTouchListener() {
             @Override public boolean onTouch(View v, MotionEvent e) {
                 if (fakeHu == null || !fakeHu.isRunning()) return false;
+                syncPreviewRatio();
                 int[] pt = FakeHu.mapToVideo(e.getX(), e.getY(),
                         v.getWidth(), v.getHeight(), touchW(), touchH());
                 // 无障碍已开启 → 走系统级注入（能打进系统输入法窗口，键盘字母才点得动）；
@@ -2370,6 +2380,16 @@ public class MainActivity extends Activity implements Net.Log {
 
     private float mapSy(int v) { return mapToScreen(0, v)[1]; }
     private View pvDot;
+    private AspectBox pvWrapBox;
+
+    /** 8.75：预览框长宽比必须跟真实视频一致。写死 1024:608 去显示 1920x1080 的流，
+     *  画面在横向上被压扁，手指点的位置就跟 CarWith 里看到的位置错开（用户说的"飘逸"）。
+     *  每次触摸前同步一次，尺寸一变就改比例重排。 */
+    private void syncPreviewRatio() {
+        if (pvWrapBox == null) return;
+        int vw = touchW(), vh = touchH();
+        if (vw > 0 && vh > 0) pvWrapBox.setRatio(vw, vh);
+    }
     /** 在预览画面上打一个落点十字，用来核对"是不是点飘了"。 */
     private static final String[] SPACE_NAMES = {"等比", "屏幕", "画面"};
     private int touchSpace = 0;
