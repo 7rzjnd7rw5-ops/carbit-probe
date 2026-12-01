@@ -83,8 +83,11 @@ public class MediaAudio {
         // 蓝牙通路单独给 400ms 缓冲并预灌静音，扬声器通路仍保持 150ms 的低延迟。
         if (am == null) am = (AudioManager) MainActivity.appCtx.getSystemService(Context.AUDIO_SERVICE);
         boolean btOut = willUseBluetooth();
+        // 8.80：扬声器通路也从 150ms 抬到 350ms。CarWith 的 PCM 是"一阵一阵"到的
+        // （20:12 那轮 20 秒才 119 包），150ms 缓冲每碰到包间隙就欠载一次，听感就是"断断续续"。
+        // 350ms 换取连续播放，代价只有 0.2 秒左右延迟，比断续好得多。
         int buf = btOut ? Math.max(minBuf * 4, framePerMs * 400)
-                        : Math.max(minBuf * 2, framePerMs * 150);
+                        : Math.max(minBuf * 2, framePerMs * 350);
         AudioTrack t = new AudioTrack.Builder()
                 .setAudioAttributes(new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -118,7 +121,7 @@ public class MediaAudio {
             // 不申请 AUDIOFOCUS_GAIN：会 pause 掉正被 CarLife 采集的音乐 = 自己掐音源
         } catch (Throwable e) { log("音量处理异常 " + e); }
         log("本机音频输出就绪 " + rate + "Hz / " + channels + "ch / " + bits + "bit"
-                + " 缓冲=" + (buf * 1000 / Math.max(1, framePerMs)) + "ms" + (btOut ? "（蓝牙通路）" : ""));
+                + " 缓冲=" + (buf / Math.max(1, framePerMs)) + "ms" + (btOut ? "（蓝牙通路）" : ""));
     }
 
     /** 当前档位/自动策略下，最终会选到蓝牙输出吗（决定要不要用大缓冲）。 */
@@ -304,11 +307,90 @@ public class MediaAudio {
         }
     }
 
+    // ───────── 8.80 导航音频（9241 通道，type=262147 的 PCM） ─────────
+
+    /**
+     * 导航播报走的是另一条流：9241 上 262145 参数包给 {rate, ch, bits}，262147 给 PCM。
+     * 实测是 16000Hz / 单声道 / 16bit，跟音乐的 44.1k 立体声不是一个格式，
+     * 塞进同一个 AudioTrack 会被反复重建（每次重建就是一声咔），所以单开一条音轨。
+     */
+    private static volatile AudioTrack navTrack;
+    private static int navRate = 16000, navCh = 1, navBits = 16;
+    private static volatile int navPeak = 0;
+    private static volatile int navPkts = 0;
+    private static volatile long navBytesTotal = 0;
+
+    public static String navStatus() {
+        AudioTrack t = navTrack;
+        if (t == null) return "导航音轨未创建";
+        try {
+            AudioDeviceInfo di = t.getRoutedDevice();
+            return "导航 " + navRate + "Hz/" + navCh + "ch 包=" + navPkts + " 字节=" + navBytesTotal
+                    + " 欠载=" + t.getUnderrunCount() + " 路由=" + (di == null ? "未知" : deviceName(di));
+        } catch (Throwable e) { return "导航音轨查询失败 " + e; }
+    }
+
+    public static synchronized void ensureNav(int rate, int channels, int bits) {
+        if (navTrack != null && rate == navRate && channels == navCh && bits == navBits) return;
+        try { if (navTrack != null) { navTrack.stop(); navTrack.release(); } } catch (Throwable ignored) { }
+        navTrack = null;
+        navRate = rate > 0 ? rate : 16000;
+        navCh = channels > 0 ? channels : 1;
+        navBits = bits == 8 ? 8 : 16;
+        try {
+            int chMask = navCh == 1 ? AudioFormat.CHANNEL_OUT_MONO : AudioFormat.CHANNEL_OUT_STEREO;
+            int enc = navBits == 8 ? AudioFormat.ENCODING_PCM_8BIT : AudioFormat.ENCODING_PCM_16BIT;
+            int framePerMs = Math.max(1, navRate * (navBits == 8 ? 1 : 2) * navCh / 1000);
+            int minBuf = AudioTrack.getMinBufferSize(navRate, chMask, enc);
+            int buf = Math.max(minBuf * 2, framePerMs * 400);   // 导航不怕延迟，给足 400ms，绝不吞字
+            AudioTrack t = new AudioTrack.Builder()
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_NONE)
+                            .build())
+                    .setAudioFormat(new AudioFormat.Builder()
+                            .setEncoding(enc).setSampleRate(navRate).setChannelMask(chMask).build())
+                    .setBufferSizeInBytes(buf)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build();
+            navTrack = t;
+            if (am == null) am = (AudioManager) MainActivity.appCtx.getSystemService(Context.AUDIO_SERVICE);
+            applyRoute("导航音轨");
+            t.play();
+            log("导航音频输出就绪 " + navRate + "Hz / " + navCh + "ch / " + navBits + "bit"
+                    + " 缓冲=" + (buf / framePerMs) + "ms 路由=" + routedNow());
+        } catch (Throwable e) { log("导航音轨创建失败 " + e); }
+    }
+
+    /** 热路径：导航 PCM，直接写本机音轨（从手机扬声器/耳机出）。 */
+    public static void writeNavPcm(byte[] pcm) {
+        AudioTrack t = navTrack;
+        if (pcm == null || pcm.length == 0) return;
+        if (t == null) { ensureNav(16000, 1, 16); t = navTrack; }
+        if (t == null) return;
+        try {
+            int p = absPeak(pcm);
+            if (p > navPeak) navPeak = p;
+            navPkts++;
+            navBytesTotal += pcm.length;
+            t.write(pcm, 0, pcm.length, AudioTrack.WRITE_BLOCKING);   // 导航宁可慢一点也不丢字
+        } catch (Throwable ignored) { }
+    }
+
+    public static String navPeakAndReset() {
+        String r = "峰值=" + navPeak + " 包=" + navPkts + " 字节=" + navBytesTotal;
+        navPeak = 0;
+        return r;
+    }
+
     public static synchronized void release() {
         try { if (deviceCb != null && am != null) am.unregisterAudioDeviceCallback(deviceCb); } catch (Throwable ignored) { }
         deviceCb = null;
         boundDevId = -1;
         try { if (track != null) { track.stop(); track.release(); } } catch (Throwable t) { }
         track = null;
+        try { if (navTrack != null) { navTrack.stop(); navTrack.release(); } } catch (Throwable t2) { }
+        navTrack = null;
     }
 }

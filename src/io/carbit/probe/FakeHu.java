@@ -83,6 +83,9 @@ public class FakeHu {
     /** 导航播报（TTS 通道 9241）统计：8.37 起真正读这条通道，之前只连不读所以导航没声 */
     private long ttsBytes;
     private int ttsPackets;
+    /** 8.80：9241 导航 PCM 计数（类型 262147） */
+    private int navPackets;
+    private long navBytes;
     private volatile boolean readingTts;
     /** 音频模式：0=PCM 走 Media 通道（我们用 AudioTrack 在本机放）；1=CarLife 自己留本机。 */
     /**
@@ -584,7 +587,18 @@ public class FakeHu {
                         | ((head[2] & 0xff) << 8) | (head[3] & 0xff);
                 int type = ((head[8] & 0xff) << 24) | ((head[9] & 0xff) << 16)
                         | ((head[10] & 0xff) << 8) | (head[11] & 0xff);
-                if (len <= 0 || len > 1024 * 1024) {
+                if (len == 0) {
+                    // 8.80：实测 9241 的真正帧序列（20:12:05 那轮）：
+                    //   头 000000000000000000040002  type=262146 len=0    ← 控制帧，没有载荷
+                    //   头 000000070000000000040001 + 08807d10011810  type=262145 len=7 ← 参数包
+                    //       解析：field1=16000(采样率) field2=1(单声道) field3=16(位深)
+                    //   头 ...00040003 type=262147 len=2560 ← 导航 PCM（16000Hz/mono/16bit，80ms 一块）
+                    // 所以 len=0 就是"空载荷控制帧"，照头往前读就行，绝不能再去 readAvailable 吞后面的字节。
+                    if (n < 6) log("← TTS 控制帧 type=" + type + "（len=0，无载荷）");
+                    n++;
+                    continue;
+                }
+                if (len < 0 || len > 1024 * 1024) {
                     // 8.77：这条通道的包长字段实测恒为 0（type 固定在 [8..11]），照 12 字节头去读长度永远读不出来。
                     // 改成"有多少读多少"，一边打 hex 一边试着当文本解：导航播报很可能就是把一段文本丢给我们，
                     // 由车机侧念（真车机有自己的 TTS 引擎）。解出文本就用手机 TTS 念出来，先让车上有声音。
@@ -609,6 +623,30 @@ public class FakeHu {
                 ttsBytes += len;
                 n++;
                 if (n <= 3) log("← TTS type=" + type + " len=" + len + " 头 " + hex(pl, 24));
+                // 8.80：9241 自己的音频类型（不是 Media 那套 1966xx）
+                if (type == 262145) {                       // 0x40001 导航音频参数 {rate, ch, bits}
+                    int rate = 0, ch = 1, bits = 16;
+                    int[] v = new int[3];
+                    if (pbRead3(pl, v)) { rate = v[0]; ch = v[1]; bits = v[2]; }
+                    if (rate <= 0) rate = 16000;
+                    MediaAudio.ensureNav(rate, ch, bits);
+                    log("· 导航音频参数 " + rate + "Hz/" + ch + "ch/" + bits + "bit（9241，本机播放）");
+                    n++;
+                    continue;
+                }
+                if (type == 262147) {                       // 0x40003 导航 PCM
+                    MediaAudio.writeNavPcm(pl);
+                    navPackets++;
+                    navBytes += pl.length;
+                    if (navPackets <= 3) log("▶ 导航音频 PCM " + pl.length + "B 已送本机播放");
+                    n++;
+                    continue;
+                }
+                if (type == 262146) {                       // 0x40002 控制帧（带长度版本）
+                    if (n < 6) log("· 导航音频控制帧 type=262146 len=" + len);
+                    n++;
+                    continue;
+                }
                 int before = audioPackets;
                 readingTts = true;
                 try { handleAudio(type, pl); } finally { readingTts = false; }
@@ -616,6 +654,26 @@ public class FakeHu {
                 else if (n <= 3) log("· TTS 包 type=" + type + " 未识别（不是 196609/196610~196616），先丢；把日志发我加映射");
             }
         } catch (Throwable t) { log("TTS 读结束: " + t); }
+    }
+
+    /** 8.80：读 3 个 protobuf varint 字段（field1/2/3），用于 9241 的音频参数包。 */
+    private static boolean pbRead3(byte[] b, int[] out) {
+        if (b == null) return false;
+        int i = 0, got = 0;
+        while (i < b.length && got < 3) {
+            int key = b[i++] & 0xff;
+            int field = key >>> 3, wire = key & 7;
+            if (wire != 0) break;                       // 只处理 varint
+            long v = 0; int shift = 0;
+            while (i < b.length) {
+                int x = b[i++] & 0xff;
+                v |= (long) (x & 0x7f) << shift;
+                if ((x & 0x80) == 0) break;
+                shift += 7;
+            }
+            if (field >= 1 && field <= 3) { out[field - 1] = (int) v; got++; }
+        }
+        return got > 0;
     }
 
     /** 8.77：把当前 socket 里已经到达的字节读出来（最多 max 个，等到 timeout 为止）。 */
