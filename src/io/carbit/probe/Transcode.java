@@ -36,6 +36,10 @@ public final class Transcode {
     private static byte[] csdHead;
     private static Net.Log log;
     private static final MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+    /** 8.103：每一路转码的代号。旧 drain 线程拿旧代号回来时报错，不许再把新一路打死。 */
+    private static int gen;
+    /** 8.103：这一路起来的时刻（纳秒），给解码器 PTS 用真实时间，不再用 帧号/fps 推算。 */
+    private static long startNs;
 
     public static boolean isOn() { return ok; }
 
@@ -103,9 +107,24 @@ public final class Transcode {
 
             int dwDec = srcW > 0 ? srcW : width, dhDec = srcH > 0 ? srcH : height;
             MediaFormat dff = MediaFormat.createVideoFormat("video/avc", dwDec, dhDec);
-            byte[] csd = csdPs;
-            if (csd != null && csd.length > 0) {
-                try { dff.setByteBuffer("csd-0", java.nio.ByteBuffer.wrap(csd)); } catch (Throwable ignored) { }
+            // 8.103：这一条是 OPPO 那份日志的直接对策。之前源和仪表尺寸一样时转码能跑通
+            // （11-30 19:10 那份，1024x608 → 1024x608，喂 137 / 解 136 / 编 136），
+            // 只要源≠目标（768x432 → 544x544、1024x576 → 544x544）就当场 ISE。
+            // 说明这台机器的解码器不肯把不同尺寸的画往 544x544 的编码 Surface 上铺。
+            // KEY_SCALING_MODE=SCALE_TO_FIT 就是让解码器自己等比缩到输出 Surface，留黑边不复形变。
+            // 常量在 android.jar 里没公开（"video-scaling-mode"，API 23 起），直接写字符串键。
+            // 1 = SCALE_TO_FIT，2 = SCALE_TO_FIT_WITH_CROPPING。
+            try { dff.setInteger("video-scaling-mode", 1); } catch (Throwable ignored) { }
+            // 8.103：csd 拆开塞。extractPs 给的是一段 SPS+PPS 拼接，个别厂商解码器只认
+            // csd-0=SPS、csd-1=PPS，塞一起会当成坏参数集，首帧就报错。
+            byte[][] splitted = splitCsd(csdPs);
+            if (splitted != null) {
+                try { dff.setByteBuffer("csd-0", java.nio.ByteBuffer.wrap(splitted[0])); } catch (Throwable ignored) { }
+                if (splitted.length > 1 && splitted[1] != null) {
+                    try { dff.setByteBuffer("csd-1", java.nio.ByteBuffer.wrap(splitted[1])); } catch (Throwable ignored) { }
+                }
+            } else if (csdPs != null && csdPs.length > 0) {
+                try { dff.setByteBuffer("csd-0", java.nio.ByteBuffer.wrap(csdPs)); } catch (Throwable ignored) { }
             }
             dec = MediaCodec.createDecoderByType("video/avc");
             dec.configure(dff, encSurface, null, 0);
@@ -113,27 +132,72 @@ public final class Transcode {
 
             fedFrames = 0; outFrames = 0; dropIn = 0; decOut = 0; csdHead = null;
             startedAt = System.currentTimeMillis(); sawFormat = false;
+            startNs = System.nanoTime();
             statFed = 0; statOut = 0; statDec = 0; statDrop = 0; lastStatAt = System.currentTimeMillis();
             lastIdrAt = 0;
+            final int g = gen = gen + 1;
             ok = true; running = true;
-            drainThread = new Thread(new Runnable() { @Override public void run() { drainLoop(); } }, "tx-drain");
+            drainThread = new Thread(new Runnable() { @Override public void run() { drainLoop(g); } }, "tx-drain");
             drainThread.start();
-            if (log != null) log.line("· 转码解码器按源 " + dwDec + "x" + dhDec + " 建（SPS 解析值），编码器 " + width + "x" + height);
+            if (log != null) log.line("· 转码解码器按源 " + dwDec + "x" + dhDec + " 建（SPS 解析值），编码器 " + width + "x" + height
+                    + "（源≠目标时靠 SCALE_TO_FIT 等比缩，留黑边）");
             if (log != null) log.line("· 推流模式=转码：已起解码器 + 编码器（" + width + "x" + height
                     + " @" + fps + "，" + (bitrate / 1024) + "kbps CBR，Baseline，2 秒一个 IDR），零拷贝 Surface 通路");
             return true;
         } catch (Throwable t) {
-            if (log != null) log.line("× 转码通路起不来（" + t.getClass().getSimpleName() + ":" + t.getMessage()
-                    + "）→ 本轮退回透传，画面不受影响");
+            if (log != null) {
+                log.line("× 转码通路起不来（" + t.getClass().getSimpleName() + ":" + t.getMessage()
+                        + "）→ 本轮退回透传，画面会花屏");
+                log.line("   ↳ " + stackHead(t, 4));
+            }
             stop();
             return false;
         }
     }
 
+    /** 8.103：异常只打类名等于没打。取前几帧栈，定位到底是 configure / start / 渲染哪一步。 */
+    private static String stackHead(Throwable t, int n) {
+        StringBuilder sb = new StringBuilder();
+        StackTraceElement[] st = t.getStackTrace();
+        for (int i = 0; i < st.length && i < n; i++) {
+            if (i > 0) sb.append(" ← ");
+            sb.append(st[i].getMethodName()).append(':').append(st[i].getLineNumber());
+        }
+        return sb.toString();
+    }
+
+    /** 8.103：把 SPS+PPS 拼在一起的参数集拆成 [[SPS],[PPS]]；拆不出来返回 null，由调用方整段塞 csd-0。 */
+    private static byte[][] splitCsd(byte[] ps) {
+        if (ps == null || ps.length < 8) return null;
+        byte[] sps = null, pps = null;
+        int n = ps.length, i = 0;
+        while (i + 3 < n) {
+            int sc = 0;
+            if (ps[i] == 0 && ps[i + 1] == 0 && ps[i + 2] == 1) sc = 3;
+            else if (ps[i] == 0 && ps[i + 1] == 0 && ps[i + 2] == 0 && ps[i + 3] == 1) sc = 4;
+            if (sc == 0) { i++; continue; }
+            int t = ps[i + sc] & 0x1f;
+            int end = n;
+            for (int j = i + sc + 1; j + 2 < n; j++) {
+                if (ps[j] == 0 && ps[j + 1] == 0 && (ps[j + 2] == 1 || (ps[j + 2] == 0 && j + 3 < n && ps[j + 3] == 1))) {
+                    end = j; break;
+                }
+            }
+            if (t == 7 && sps == null) { sps = java.util.Arrays.copyOfRange(ps, i, end); }
+            else if (t == 8 && pps == null) { pps = java.util.Arrays.copyOfRange(ps, i, end); }
+            i = end;
+        }
+        if (sps == null) return null;
+        return pps == null ? new byte[][]{sps} : new byte[][]{sps, pps};
+    }
+
     public static synchronized void stop() {
         running = false; ok = false;
         Thread d = drainThread; drainThread = null;
-        try { if (d != null && d != Thread.currentThread()) d.join(300); } catch (Throwable ignored) { }
+        // 8.103：原来只 join 300ms，而 drain 线程阻塞在 dequeueOutputBuffer(2000) 里，join 必然超时
+        // → 下面把 dec/enc release 掉，旧线程还在用，就抛 ISE；旧线程又把 ok 打成 false，
+        // 顺手把刚起的新一路打死（日志里「起转码 → 13 毫秒后 转码出帧出错」就是这个）。
+        try { if (d != null && d != Thread.currentThread()) d.join(1500); } catch (Throwable ignored) { }
         // 8.70：stop 抛异常时 release 一定要跑，否则一路泄漏一个 MediaCodec，
         // 重开几次之后新编码器就再也吐不出帧（表现：解出 N / 编出 0）。
         if (dec != null) { try { dec.stop(); } catch (Throwable ignored) { } try { dec.release(); } catch (Throwable ignored) { } }
@@ -155,7 +219,10 @@ public final class Transcode {
             if (buf == null) { dropIn++; return true; }
             buf.clear();
             buf.put(p);
-            long pts = fedFrames * (1000000L / fps);
+            // 8.103：PTS 用真实时间。之前按 帧号/28fps 推，源实际只出 11fps，
+            // 编码器的时间轴比真实时间快 2.5 倍，按 2 秒一个 IDR 就变成 0.8 秒一个，
+            // 码率被 IDR 挤爆，仪表那边看着就像码流乱跳。
+            long pts = Math.max(0, (System.nanoTime() - startNs) / 1000L);
             dec.queueInputBuffer(idx, 0, p.length, pts, 0);
             fedFrames++;
             drainDecoder();
@@ -189,8 +256,8 @@ public final class Transcode {
         } catch (Throwable ignored) { }
     }
 
-    private static void drainLoop() {
-        while (running) {
+    private static void drainLoop(int g) {
+        while (running && g == gen) {
             try {
                 long now = System.currentTimeMillis();
                 // 8.70：自愈——解码器在吃帧、编码器 4 秒一帧不吐，就认定这一路废了，
@@ -218,7 +285,7 @@ public final class Transcode {
                     statFed = fedFrames; statOut = outFrames; statDec = decOut; statDrop = dropIn;
                     lastStatAt = now;
                 }
-                int i = enc.dequeueOutputBuffer(info, 2000);
+                int i = enc.dequeueOutputBuffer(info, 300);   // 8.103：2000ms 太长，stop 的 join 永远等不到它退出
                 if (i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     MediaFormat f = enc.getOutputFormat();
                     ByteBuffer a = f.getByteBuffer("csd-0");
@@ -255,8 +322,14 @@ public final class Transcode {
                 }
                 Rig.onTxFrame(payload, key);
             } catch (Throwable t) {
+                // 8.103：代号不是当前这一路（旧线程被 stop 掐醒），只退自己，不许碰新的 ok/running，
+                // 更不能往日志里写"转码出帧出错"骗人。
+                if (g != gen) return;
                 if (running && log != null) {
-                    log.line("× 转码出帧出错（" + t.getClass().getSimpleName() + "）→ 退回透传");
+                    log.line("× 转码出帧出错（" + t.getClass().getSimpleName() + ":" + t.getMessage()
+                            + "，喂 " + fedFrames + " / 解 " + decOut + " / 编 " + outFrames
+                            + "，源 " + srcW + "x" + srcH + " → " + width + "x" + height + "）");
+                    log.line("   ↳ " + stackHead(t, 4));
                 }
                 if (running) { ok = false; running = false; }
             }
