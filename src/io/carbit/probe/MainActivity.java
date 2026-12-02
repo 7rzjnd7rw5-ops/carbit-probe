@@ -151,13 +151,22 @@ public class MainActivity extends Activity implements Net.Log {
                     // 灭屏 = CarWith 的 MediaProjection 被系统停掉，10920/10921 必然断，我们拦不住，
                     // 只能保证解锁后自动把整段会话重建回来（下面 SCREEN_ON/USER_PRESENT 分支）。
                     screenOffFlag = true;
-                    line("· 灭屏：开始观测（旧判断说「CarWith 录屏会被停掉」，用数字验一下）");
+                    screenOffAt = System.currentTimeMillis();
+                    line("· 灭屏：开始观测（旧判断说「CarWith 录屏会被停掉」，用数字验一下）"
+                            + "｜rvArmed=" + Rig.rvArmedFlag()
+                            + "｜常亮锁=" + (screenLock != null && screenLock.isHeld() ? "持有中（多半是人为按电源键）" : "不在（系统自动息的）"));
                     obsTick();
                     if (previewOn) { try { stopPreviewNow("锁屏了，预览已自动关闭（省电省 CPU）"); } catch (Throwable ignored) { } }
                     return;
                 }
                 if (!(Intent.ACTION_SCREEN_ON.equals(a) || Intent.ACTION_USER_PRESENT.equals(a))) return;
                 screenOffFlag = false;
+                if (screenOffAt > 0) {
+                    long d = (System.currentTimeMillis() - screenOffAt) / 1000;
+                    line("· 这次黑屏持续 " + d + " 秒｜rvArmed=" + Rig.rvArmedFlag()
+                            + "｜常亮锁=" + (screenLock != null && screenLock.isHeld() ? "持有中" : "不在"));
+                    screenOffAt = 0;
+                }
                 obsTick();
                 if (!wasStreaming) return;
                 line("√ 亮屏了：上次投屏被锁屏打断，等解锁后自动重连");
@@ -1748,6 +1757,7 @@ public class MainActivity extends Activity implements Net.Log {
             getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             line("· 已开「投屏期间禁止息屏」（手动按电源键锁屏仍会断，那是主动行为）");
         } catch (Throwable t) { line("· 常亮标志没挂上：" + t); }
+        acquireScreenLock();   // 8.108：CarWith 顶到前台后仍按得住屏
         // 尊重你最后一次的手动选择：上次开预览就继续开，上次关着就保持关（不再无脑关掉）
         if (previewPref) {
             H264Preview pv = ensurePreview();
@@ -1765,11 +1775,38 @@ public class MainActivity extends Activity implements Net.Log {
         }, 600);
     }
 
+    /** 8.108：投屏期间持屏幕常亮锁，脱离自己窗口也有效（CarWith 顶到前台时仍按得住）。 */
+    private void acquireScreenLock() {
+        try {
+            if (screenLock == null) {
+                android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+                if (pm == null) { line("· 屏幕常亮锁：拿不到 PowerManager"); return; }
+                screenLock = pm.newWakeLock(android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK
+                        | android.os.PowerManager.ON_AFTER_RELEASE, "carbit:screen");
+                screenLock.setReferenceCounted(false);
+            }
+            if (!screenLock.isHeld()) {
+                screenLock.acquire();
+                line("· 已持屏幕常亮锁（SCREEN_BRIGHT_WAKE_LOCK）：CarWith 盖到前面也不会息屏");
+            }
+        } catch (Throwable t) { line("· 屏幕常亮锁获取失败：" + t); }
+    }
+
+    private void releaseScreenLock() {
+        try {
+            if (screenLock != null && screenLock.isHeld()) {
+                screenLock.release();
+                line("· 已释放屏幕常亮锁");
+            }
+        } catch (Throwable ignored) { }
+    }
+
     private void doStopAll() {
         bootAutoDone = true;   // 手动停下就别再被启动自检拉起来
         wasStreaming = false;
         silentObserving = false;   // 8.50：停就清掉观测窗口，别带到下一轮
         try { getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); } catch (Throwable ignored) { }
+        releaseScreenLock();
         line("");
         line("=== 全部停止 ===");
         if (fakeHu != null) { try { fakeHu.stop(); } catch (Throwable ignored) { } fakeHu = null; }
@@ -1797,6 +1834,13 @@ public class MainActivity extends Activity implements Net.Log {
     private long lastTouchLogAt;
     private long lastImeMissAt;
     private boolean wasStreaming;
+    /**
+     * 8.108：投屏期间真正按住屏幕。FLAG_KEEP_SCREEN_ON 只对「自己的窗口在最前」有效，
+     * CarWith/CarLife 一顶到前台，极享的窗口就不可见，那个标志立刻失效，屏幕按系统超时熄掉，
+     * 接着 MediaProjection 被系统停、CarWith 断帧，仪表那边就是"投三十秒掉了"。
+     */
+    private android.os.PowerManager.WakeLock screenLock;
+    private long screenOffAt;
     private boolean silentRebooting;   // 8.36：正在因「仪表静默」整段重连，防止看门狗重入
     private boolean silentObserving;   // 8.50：仪表停拉后先空等 15 秒观测，不急着重连
     private boolean silentHalfMode = true;   // 8.52：静默恢复方式——true=半重连(只卸仪表侧会话) / false=全量重连
@@ -4150,6 +4194,7 @@ public class MainActivity extends Activity implements Net.Log {
         try { if (FakeHu.curActivity == this) FakeHu.curActivity = null; } catch (Throwable ignored) { }
         try { if (screenRx != null) unregisterReceiver(screenRx); } catch (Throwable ignored) { }
         screenRx = null;
+        releaseScreenLock();
         markCleanExit();
         super.onDestroy();
         stopListen();
