@@ -225,6 +225,17 @@ public final class Rig {
         }
         rvCarCount++;
         rvLastCarMs = rvCarMs;
+        // 8.114：尺寸不符（源≠仪表）却因为转码反复起不来只能直传 —— 直传必花屏，宁可不推，
+        // 让 10920 去重复上一帧（画面静止但不花），等下一轮转码重试。
+        if (sizeMismatch && reqSettled && !txMode) {
+            if (!txNoPushLogged) {
+                txNoPushLogged = true;
+                if (slog != null) slog.line("× 尺寸不符（" + srcW + "x" + srcH + " → 仪表 " + dw + "x" + dh
+                        + "）且转码没起来：不再直传错尺寸（必花屏），先保持上一帧");
+            }
+            beat();
+            return;
+        }
         if (key) { rvKey++; rvLastKeyMs = rvCarMs; rvLastKey = p; rvLastKeyAt = rvCarMs; }
         enqueue(p, key);
         beat();
@@ -267,13 +278,15 @@ public final class Rig {
 
     /** 8.53：推流模式。false=透传（CarWith 编好的帧原样转发，默认），true=转码（解到 Surface 再重编）。 */
     public static volatile boolean txMode = false;
-    /** 8.102：本轮自动切转码的次数（上限 2 次：第一次失败还能再试一轮，不至于一次失败就整场花屏）。 */
+    /** 8.102：本轮自动切转码的次数（8.114：上限提到 5 次，别一次 GL 起不来就整场只能花屏直传）。 */
     private static volatile int txAutoTry = 0;
-    private static final int TX_MAX_TRY = 2;
+    private static final int TX_MAX_TRY = 5;
     /** 8.102：向 CarWith 请求新尺寸后，给它切编码器的时间窗；窗内到达的帧不参与"尺寸不符"判定。 */
     private static final long REQ_GRACE_MS = 2500;
     private static int sizeUnknownLogged;
     private static boolean txWaitLogged;
+    /** 8.114：尺寸不符又起不了转码时，宁可停帧也不直传错尺寸（直传必花），这条只打一次。 */
+    private static boolean txNoPushLogged;
     private static long rvTxFrames;
 
     /** 转码通路出来的帧回灌到同一条待取队列，仪表那边完全感知不到模式差别。 */
@@ -772,7 +785,7 @@ public final class Rig {
 
         // 8.53：转码模式在这时候把编解码器拉起来，尺寸先用仪表要求的 1024x608
         rvTxFrames = 0;
-        txAutoTry = 0; txWaitLogged = false; sizeUnknownLogged = 0;
+        txAutoTry = 0; txWaitLogged = false; sizeUnknownLogged = 0; txNoPushLogged = false;
         if (txMode) {
             // 8.72：尺寸优先用仪表在 RV_CONFIG_CAPTURE 里要的，没有才退回配置/默认值
             int w = FakeHu.targetW > 0 ? FakeHu.targetW : (cfgW > 0 ? cfgW : 1024);

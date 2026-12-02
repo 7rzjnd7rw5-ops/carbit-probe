@@ -16,8 +16,9 @@ import java.nio.ByteBuffer;
  *   转码 = 把 CarWith 的帧解到 Surface 上，再自己重编一路。参考链由我们闭合，
  *          每秒强制一个 IDR，帧率、码率、GOP 全在手里，丢帧不再花屏。
  *
- * 走的是零拷贝的 GPU 通路：decoder.setOutputSurface(encoder.createInputSurface())，
- * 中间不经过 CPU 像素缓冲，功耗比“解码到 ImageReader 再喂编码器”低得多。
+ * 8.114：缩放不再交给解码器（video-scaling-mode 很多 SoC 不认，源≠目标时就是整屏斜条纹花屏），
+ * 改成 decoder → SurfaceTexture → GlScaler 铺满目标尺寸 → encoder 输入 Surface。
+ * 全程 GPU，不落 CPU 像素缓冲；点对点时根本不进这条路（Rig 尺寸一致就走透传）。
  *
  * 任何一步失败都返回 false，让 Rig 自动退回透传，绝不因为这条路把投屏搞死。
  */
@@ -25,6 +26,7 @@ public final class Transcode {
 
     private static MediaCodec dec, enc;
     private static Surface encSurface;
+    private static GlScaler gl;      // 8.114：解码 → GPU 强制缩放 → 编码
     private static volatile boolean ok = false, running = false;
     private static Thread drainThread;
     private static int width = 1024, height = 608, fps = 28, bitrate = 2621440;
@@ -107,14 +109,6 @@ public final class Transcode {
 
             int dwDec = srcW > 0 ? srcW : width, dhDec = srcH > 0 ? srcH : height;
             MediaFormat dff = MediaFormat.createVideoFormat("video/avc", dwDec, dhDec);
-            // 8.103：这一条是 OPPO 那份日志的直接对策。之前源和仪表尺寸一样时转码能跑通
-            // （11-30 19:10 那份，1024x608 → 1024x608，喂 137 / 解 136 / 编 136），
-            // 只要源≠目标（768x432 → 544x544、1024x576 → 544x544）就当场 ISE。
-            // 说明这台机器的解码器不肯把不同尺寸的画往 544x544 的编码 Surface 上铺。
-            // KEY_SCALING_MODE=SCALE_TO_FIT 就是让解码器自己等比缩到输出 Surface，留黑边不复形变。
-            // 常量在 android.jar 里没公开（"video-scaling-mode"，API 23 起），直接写字符串键。
-            // 1 = SCALE_TO_FIT，2 = SCALE_TO_FIT_WITH_CROPPING。
-            try { dff.setInteger("video-scaling-mode", 1); } catch (Throwable ignored) { }
             // 8.103：csd 拆开塞。extractPs 给的是一段 SPS+PPS 拼接，个别厂商解码器只认
             // csd-0=SPS、csd-1=PPS，塞一起会当成坏参数集，首帧就报错。
             byte[][] splitted = splitCsd(csdPs);
@@ -126,8 +120,12 @@ public final class Transcode {
             } else if (csdPs != null && csdPs.length > 0) {
                 try { dff.setByteBuffer("csd-0", java.nio.ByteBuffer.wrap(csdPs)); } catch (Throwable ignored) { }
             }
+            // 8.114：解码器输出到 GL 纹理，再由 GlScaler 铺满目标尺寸写进编码器 Surface。
+            // 这样缩放由我们保证，不再赌厂商解码器认不认 video-scaling-mode。
+            gl = GlScaler.create(encSurface, dwDec, dhDec, width, height);
+            Surface decOutSurface = gl.surface();
             dec = MediaCodec.createDecoderByType("video/avc");
-            dec.configure(dff, encSurface, null, 0);
+            dec.configure(dff, decOutSurface, null, 0);
             dec.start();
 
             fedFrames = 0; outFrames = 0; dropIn = 0; decOut = 0; csdHead = null;
@@ -140,9 +138,9 @@ public final class Transcode {
             drainThread = new Thread(new Runnable() { @Override public void run() { drainLoop(g); } }, "tx-drain");
             drainThread.start();
             if (log != null) log.line("· 转码解码器按源 " + dwDec + "x" + dhDec + " 建（SPS 解析值），编码器 " + width + "x" + height
-                    + "（源≠目标时靠 SCALE_TO_FIT 等比缩，留黑边）");
-            if (log != null) log.line("· 推流模式=转码：已起解码器 + 编码器（" + width + "x" + height
-                    + " @" + fps + "，" + (bitrate / 1024) + "kbps CBR，Baseline，2 秒一个 IDR），零拷贝 Surface 通路");
+                    + "（源≠目标，GPU 强制缩放铺满，不信解码器）");
+            if (log != null) log.line("· 推流模式=转码：已起解码器 + GPU 缩放 + 编码器（" + width + "x" + height
+                    + " @" + fps + "，" + (bitrate / 1024) + "kbps CBR，Baseline，2 秒一个 IDR）");
             return true;
         } catch (Throwable t) {
             if (log != null) {
@@ -206,6 +204,8 @@ public final class Transcode {
         enc = null;
         try { if (encSurface != null) encSurface.release(); } catch (Throwable ignored) { }
         encSurface = null;
+        if (gl != null) { try { gl.release(); } catch (Throwable ignored) { } }
+        gl = null;
         csdHead = null;
     }
 
@@ -281,6 +281,7 @@ public final class Transcode {
                     long dFed = fedFrames - statFed, dOut = outFrames - statOut,
                             dDec = decOut - statDec, dDrop = dropIn - statDrop;
                     log.line("   ⇄ 转码：5s 内 喂 " + dFed + " / 解出 " + dDec + " / 编出 " + dOut
+                            + " / GPU缩放 " + (gl == null ? 0 : gl.frameCount()) + " 帧"
                             + " / 入口丢 " + dDrop + "（累计 " + fedFrames + "→" + outFrames + "）");
                     statFed = fedFrames; statOut = outFrames; statDec = decOut; statDrop = dropIn;
                     lastStatAt = now;
@@ -312,6 +313,9 @@ public final class Transcode {
                 boolean key = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
                 enc.releaseOutputBuffer(i, false);
                 outFrames++;
+                // 8.114：还没拿到编码器自己的参数集时，关键帧一律不发。
+                // 否则 Rig 会按“关键帧没带 SPS”去补 CarWith 那份源尺寸 SPS，仪表解码器又会被拽回源尺寸。
+                if (key && csdHead == null) continue;
                 byte[] payload;
                 if (key && csdHead != null) {
                     payload = new byte[csdHead.length + d.length];

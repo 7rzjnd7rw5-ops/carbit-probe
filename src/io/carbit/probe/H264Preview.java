@@ -265,18 +265,35 @@ public class H264Preview {
      * 以前只有开了预览才解析，没开预览时触控一直在用「仪表要的尺寸」当坐标空间，落点整体偏。
      */
     public static void noteSps(byte[] pkt) {
-        if (pkt == null || LAST_W > 0) return;
+        if (pkt == null) return;
+        // 8.114：以前是 LAST_W>0 就整段跳过，CarWith 中途换分辨率（比如它真听了 800x480）永远发现不了，
+        // 转码就一直按老的源尺寸建解码器。现在只在“这一帧首包是 SPS”时才重新核一次，尺寸真变了才更新。
+        if (LAST_W > 0 && !startsWithSps(pkt)) return;
         try {
             int[] sz = scanSpsSize(pkt);
             if (sz == null) return;
             if (sz[0] >= 320 && sz[1] >= 240 && sz[0] <= 4096 && sz[1] <= 4096) {
+                if (LAST_W == sz[0] && LAST_H == sz[1]) return;
+                boolean first = LAST_W == 0;
                 LAST_W = sz[0]; LAST_H = sz[1];
                 if (sink2 != null) {
-                    sink2.log("· CarWith 出流尺寸 " + sz[0] + "x" + sz[1] + "（触控坐标按此空间换算，SPS 原始 "
-                            + hexHead(pkt, 24) + "）");
+                    sink2.log((first ? "· CarWith 出流尺寸 " : "· CarWith 出流尺寸变了 → ") + sz[0] + "x" + sz[1]
+                            + "（触控坐标按此空间换算，SPS 原始 " + hexHead(pkt, 24) + "）");
                 }
             }
         } catch (Throwable ignored) { }
+    }
+
+    /** 8.114：这一帧开头是不是 SPS(NAL 7)。只扫前 40 字节，P 帧立刻返回。 */
+    private static boolean startsWithSps(byte[] p) {
+        int n = Math.min(p.length, 40);
+        for (int i = 0; i + 3 < n; i++) {
+            if (p[i] == 0 && p[i + 1] == 0 && (p[i + 2] == 1 || (p[i + 2] == 0 && p[i + 3] == 1))) {
+                int off = (p[i + 2] == 1) ? i + 3 : i + 4;
+                return off < p.length && (p[off] & 0x1f) == 7;
+            }
+        }
+        return false;
     }
 
     /** 8.76：把 SPS 头几个字节打出来，方便核对我们对 SPS 的解析对不对。 */
