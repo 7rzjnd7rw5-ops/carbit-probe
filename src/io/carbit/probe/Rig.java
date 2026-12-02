@@ -1608,15 +1608,21 @@ public final class Rig {
                         // ECP_C2P_QUERY_TIME：车机对时。应答体照 CarWith 的 process() 拼。
                         java.util.TimeZone tz = java.util.TimeZone.getDefault();
                         long nowMs = System.currentTimeMillis();
-                        // 8.125：这里原来把 currentTime 发成"原始 epoch"，仪表拿它当本地墙钟直接显示，
-                        // 结果比手机时间慢 8 小时（17:36 那轮仪表跳到 9:36）。仪表读的是 currentTime，
-                        // 所以 currentTime 必须是"已经加了时区偏移的墙钟毫秒"，time 也一并给同一个值。
+                        // 8.126：完全照官方 net.easyconn.carman ECP_C2P_QUERY_TIME.process()：
+                        //   time        = Calendar.getInstance(GMT).getTimeInMillis()  → 原始 epoch（UTC 毫秒）
+                        //   currentTime = Calendar.getInstance(本地tz).getTimeInMillis() + tz.getOffset() → epoch+时区偏移
+                        //   dateTime    = "dd:MM:yyyy HH:mm:ss:SSS"（官方最终写进去的就是冒号分隔这个格式）
                         long gmtMs = nowMs + tz.getOffset(nowMs);
-                        String dt = new java.text.SimpleDateFormat("dd.MM.yyyy HH:mm:ss:SSS").format(new java.util.Date(nowMs));
-                        String tj = "{\"time\":" + gmtMs + ",\"currentTime\":" + gmtMs
+                        String dt = new java.text.SimpleDateFormat("dd:MM:yyyy HH:mm:ss:SSS").format(new java.util.Date(nowMs));
+                        String tj = "{\"time\":" + nowMs + ",\"currentTime\":" + gmtMs
                                 + ",\"currentTimeZone\":\"" + tz.getID() + "\",\"dateTime\":\"" + dt + "\"}";
                         sendPxc(out, 0x00010451, tj.getBytes(java.nio.charset.StandardCharsets.UTF_8));
                         log.line("[PXC反连] 车机对时 → 已回 0x10451 " + tj);
+                    } else if (cmd == 0x00010430) {
+                        // ECP_C2P_QUERY_GPS(66608)。官方没有定位时回 {"status":false}，回空包它会每 2 秒再来一次。
+                        String gj = "{\"status\":false}";
+                        sendPxc(out, 0x00010431, gj.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        log.line("[PXC反连] 0x10430 QUERY_GPS → 已回 0x10431 " + gj);
                     } else if (cmd == 0x000103E0) {
                         // ECP_C2P_CHECK_SN：车机要授权校验，body 带自己的 SN。
                         // 手机要回 ECP_P2C_CHECK_SN_RESULT(0x201C0)，否则它认为这台车没授权。
