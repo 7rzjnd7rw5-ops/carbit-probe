@@ -93,6 +93,8 @@ public class FakeHu {
     private Context ctx;
     private long videoBytes = 0;
     private int videoFrames = 0;
+    /** 8.110：视频通道上的空载荷控制帧（len=0，type=0x20001 这类），以前被误判成断流 */
+    private volatile int videoCtrl = 0;
     // 8.94：断流看门狗。8.92/8.93 的现象是"跑 60 秒左右帧数就不涨了，日志一片安静"——
     // videoRead 里 readFully 吞掉异常直接 break，外面没人管，只能干等系统把进程 OOM 掉。
     private volatile long lastFrameAt = 0;
@@ -711,7 +713,8 @@ public class FakeHu {
             @Override public void run() {
                 try { Thread.sleep(900); } catch (Throwable ignored) { }
                 if (!running) return;
-                boolean covered = MainActivity.lastPauseAt > t0;
+                boolean covered = MainActivity.lastPauseAt > t0
+                        || MainActivity.lastPauseAt > MainActivity.lastResumeAt;
                 if (covered) log("√ " + pkg + " 真的盖到前台了（本界面收到 onPause，界面确实起来了）");
                 else {
                     log("× " + pkg + " 界面没盖上来（900ms 内本界面没收到 onPause）—— startActivity 被系统静默拦了，"
@@ -978,6 +981,14 @@ public class FakeHu {
                     log("← VIDEO_ENCODER_INIT_DONE " + hex(pl) + "（编码器已按此尺寸就绪）");
                     try { sendCmd(VIDEO_ENCODER_START, new byte[0]); log("→ VIDEO_ENCODER_START"); }
                     catch (Exception e) { log("× START 发送失败 " + e); }
+                    // 8.110：START 之后 4 秒还没有一个数据帧，就把"控制帧收到几个"写清楚，
+                    // 免得又只看到一句"停在 0 帧"猜不出来。
+                    new Thread(new Runnable() { @Override public void run() {
+                        try { Thread.sleep(4000); } catch (Throwable ignored) { }
+                        if (running && videoFrames == 0)
+                            log("· START 后 4 秒仍是 0 数据帧（视频通道控制帧 " + videoCtrl + " 个）——"
+                                    + "手机端没有真出流，不是我们读的问题");
+                    } }, "fakehu-vid0").start();
                 } else if (type == 65574) {
                     // 8.109：CarLife 每次连上 1.2 秒后固定发这一条（44 字节），以前只当未知命令记个长度。
                     // 先原样打出来，确认它到底是不是"车机屏幕/编码参数"，再决定要不要拿它当 INIT 尺寸。
@@ -1268,8 +1279,17 @@ public class FakeHu {
                         | ((head[2] & 0xff) << 8) | (head[3] & 0xff);
                 int type = ((head[8] & 0xff) << 24) | ((head[9] & 0xff) << 16)
                         | ((head[10] & 0xff) << 8) | (head[11] & 0xff);
-                if (len <= 0 || len > 4 * 1024 * 1024) {
-                    // 8.109：0 长度多半是 CarLife 自己发的"停流"控制帧，头里的 type 就是判据，一起打出来
+                if (len == 0) {
+                    // 8.110：13:29 的 8.109 日志证明这不是"停流"，而是视频通道上的空载荷控制帧：
+                    //   头 00000000 6b0faccf 00020001  → len=0，type=0x00020001
+                    // 以前一律当"长度异常"直接 break，整条会话被判死、5.5 秒重来一轮，永远 0 帧。
+                    // 现在当控制帧跳过，继续等后面的真数据帧。
+                    videoCtrl++;
+                    if (videoCtrl <= 3) log("· 视频通道控制帧 type=0x" + Integer.toHexString(type)
+                            + " len=0（第 " + videoCtrl + " 个，跳过继续读）");
+                    continue;
+                }
+                if (len < 0 || len > 4 * 1024 * 1024) {
                     log("× Video 长度异常 " + len + " 头 " + hex(head) + " type=" + type);
                     break;
                 }
