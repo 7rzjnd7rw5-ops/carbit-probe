@@ -167,20 +167,42 @@ public final class Rig {
         rvCarMs = System.currentTimeMillis();
         int srcW = H264Preview.videoW(0), srcH = H264Preview.videoH(0);
         int dw = FakeHu.targetW, dh = FakeHu.targetH;   // 仪表在 RV_CONFIG_CAPTURE 里要的尺寸
-        boolean sizeMismatch = srcW > 0 && srcH > 0 && dw > 0 && dh > 0 && (srcW != dw || srcH != dh);
+        boolean sizeKnown = srcW > 0 && srcH > 0;
+        boolean sizeMismatch = sizeKnown && dw > 0 && dh > 0 && (srcW != dw || srcH != dh);
+        // 8.102：先请求、再判定。CarWith 收到 VIDEO_ENCODER_INIT 之后要重建编码器才会换尺寸，
+        // 判据必须等"这个尺寸真的请求过、且等够了窗口"，否则第一帧就判"不符"，白起一次转码。
+        long sinceReq = FakeHu.msSinceSizeRequest();
+        boolean reqSettled = FakeHu.dashDeclared && sinceReq >= REQ_GRACE_MS
+                && FakeHu.sizeReqW == dw && FakeHu.sizeReqH == dh;
+        if (FakeHu.dashDeclared && !sizeKnown && sizeUnknownLogged < 1) {
+            sizeUnknownLogged++;
+            if (slog != null) slog.line("· CarWith 流里没解析出源尺寸（SPS 未出），尺寸核对暂时用不了；"
+                    + "仪表要 " + dw + "x" + dh + "，只能按直传先跑");
+        }
+        if (sizeMismatch && FakeHu.dashDeclared && !reqSettled && !txWaitLogged) {
+            txWaitLogged = true;
+            if (slog != null) slog.line("· 已向 CarWith 请求 " + dw + "x" + dh + "，先等它切（最多 "
+                    + (REQ_GRACE_MS / 1000f) + " 秒）再核对尺寸，期间不切转码");
+        }
         // 8.72：透传直送 CarWith 原始流。如果源尺寸和仪表要的不一致（1024x576 → 800x480），
         // 仪表解码器按 800x480 分帧缓冲去解 1024x576 的码流，就是 17:18 那份 RR500S 日志里的"花屏"。
         // 遇到这种情况自动改用转码，把画面缩到仪表要的尺寸，不再硬直传。
         // 8.74：只有仪表真的声明过尺寸（RV_CONFIG_CAPTURE）才判定"尺寸不符"。没声明时
         // targetW/H 只是我们的默认 1024x608，拿它当标准会把 1024x576 误判成不符，
         // 17:51 那份日志就是这样白起了一次转码（而且转码 4 秒编出 0 帧）。
-        if (!txMode && sizeMismatch && !txAutoTried && FakeHu.dashDeclared) {
-            txAutoTried = true;
-            if (slog != null) slog.line("· 透传尺寸 " + srcW + "x" + srcH + " ≠ 仪表要求 " + dw + "x" + dh
-                    + " → 本轮自动改用转码（直传会花屏）");
+        if (!txMode && sizeMismatch && reqSettled && txAutoTry < TX_MAX_TRY) {
+            txAutoTry++;
+            if (slog != null) slog.line("· 请求过 " + dw + "x" + dh + "，等了 "
+                    + (sinceReq / 1000f) + " 秒 CarWith 仍出 " + srcW + "x" + srcH
+                    + "（第 " + txAutoTry + "/" + TX_MAX_TRY + " 次）→ 转码（直传会花屏）");
             Transcode.setCsd(rvSpsPps);
             Transcode.setSrcSize(srcW, srcH);
-            if (Transcode.start(dw, dh, rvBitrate > 0 ? rvBitrate : 4194304, slog)) txMode = true;
+            if (Transcode.start(dw, dh, rvBitrate > 0 ? rvBitrate : 4194304, slog)) {
+                txMode = true;
+            } else if (slog != null) {
+                slog.line("× 转码没起来，本轮只能把 " + srcW + "x" + srcH + " 直传给 " + dw + "x" + dh
+                        + " 的仪表 —— 画面可能花屏/错位");
+            }
         }
         if (txMode) {
             // 8.72：编码器固定按"仪表要的尺寸"建，解码器带 csd（真实出流尺寸），由解码器缩到 Surface。
@@ -192,8 +214,14 @@ public final class Rig {
                 Transcode.restartForSize(dw, dh, rvBitrate > 0 ? rvBitrate : 4194304, slog);
             }
             // 转码模式：源帧交给解码器，出来的新帧由 onTxFrame 回灌队列。
-            // feed 返回 false（通路没起来/中途炸了）就落回下面的透传，画面不会断。
+            // feed 返回 false（通路没起来/中途炸了）就落回下面的透传。
             if (Transcode.feed(p)) { beat(); return; }
+            // 8.102：通路已经炸了，把 txMode 一起关掉，别每帧白试一次 feed 再混尺寸发出去
+            if (!Transcode.isOn()) {
+                txMode = false;
+                if (slog != null) slog.line("× 转码通路已断，回落直传（" + srcW + "x" + srcH + " → 仪表 "
+                        + dw + "x" + dh + "），尺寸不再匹配，画面可能花屏");
+            }
         }
         rvCarCount++;
         rvLastCarMs = rvCarMs;
@@ -239,8 +267,13 @@ public final class Rig {
 
     /** 8.53：推流模式。false=透传（CarWith 编好的帧原样转发，默认），true=转码（解到 Surface 再重编）。 */
     public static volatile boolean txMode = false;
-    /** 8.72：本轮是否已经因为"透传尺寸对不上仪表"自动切过一次转码，避免反复起停。 */
-    private static volatile boolean txAutoTried = false;
+    /** 8.102：本轮自动切转码的次数（上限 2 次：第一次失败还能再试一轮，不至于一次失败就整场花屏）。 */
+    private static volatile int txAutoTry = 0;
+    private static final int TX_MAX_TRY = 2;
+    /** 8.102：向 CarWith 请求新尺寸后，给它切编码器的时间窗；窗内到达的帧不参与"尺寸不符"判定。 */
+    private static final long REQ_GRACE_MS = 2500;
+    private static int sizeUnknownLogged;
+    private static boolean txWaitLogged;
     private static long rvTxFrames;
 
     /** 转码通路出来的帧回灌到同一条待取队列，仪表那边完全感知不到模式差别。 */
@@ -739,7 +772,7 @@ public final class Rig {
 
         // 8.53：转码模式在这时候把编解码器拉起来，尺寸先用仪表要求的 1024x608
         rvTxFrames = 0;
-        txAutoTried = false;
+        txAutoTry = 0; txWaitLogged = false; sizeUnknownLogged = 0;
         if (txMode) {
             // 8.72：尺寸优先用仪表在 RV_CONFIG_CAPTURE 里要的，没有才退回配置/默认值
             int w = FakeHu.targetW > 0 ? FakeHu.targetW : (cfgW > 0 ? cfgW : 1024);

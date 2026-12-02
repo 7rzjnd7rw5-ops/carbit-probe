@@ -203,6 +203,7 @@ public class FakeHu {
                 ByteArrayOutputStream q = new ByteArrayOutputStream();
                 q.write(pbInt(1, targetW)); q.write(pbInt(2, targetH)); q.write(pbInt(3, VIDEO_FPS));
                 sendCmd(VIDEO_ENCODER_INIT, q.toByteArray());
+                markSizeRequest(targetW, targetH);
                 Thread.sleep(120);
                 sendCmd(VIDEO_ENCODER_START, new byte[0]);
                 log("→ 重建编码器（INIT+START）以强制新关键帧");
@@ -274,6 +275,22 @@ public class FakeHu {
     /** 8.74：这个尺寸是不是仪表自己声明过的（RV_CONFIG_CAPTURE）。没声明过就只是我们的默认值，
      *  不能当成"仪表要求"，否则会把 1024x576 的正常码流误判成尺寸不符、白跑一趟转码。 */
     public static volatile boolean dashDeclared = false;
+
+    /** 8.102：最近一次"向 CarWith 请求的出流尺寸"及其时刻。
+     *  转码判定必须等这个请求兑现（或超时），否则 CarWith 还没重建编码器，拿到的必然是旧尺寸，
+     *  一帧就把"透传尺寸不符"判死 → 白起一次转码（17:51 那份日志就是这么来的）。 */
+    public static volatile long sizeReqAt;
+    public static volatile int sizeReqW, sizeReqH;
+
+    public static void markSizeRequest(int w, int h) {
+        if (w <= 0 || h <= 0) return;
+        sizeReqW = w; sizeReqH = h; sizeReqAt = System.currentTimeMillis();
+    }
+
+    /** 距上次请求尺寸过了多久；从没请求过返回 -1。 */
+    public static long msSinceSizeRequest() {
+        return sizeReqAt > 0 ? System.currentTimeMillis() - sizeReqAt : -1;
+    }
 
     /** 8.83：等仪表把它要的尺寸报上来（RV_CONFIG_CAPTURE → onDashSize）。 */
     public static boolean awaitDash(long ms) {
@@ -401,6 +418,7 @@ public class FakeHu {
                 ByteArrayOutputStream q = new ByteArrayOutputStream();
                 q.write(pbInt(1, targetW)); q.write(pbInt(2, targetH)); q.write(pbInt(3, VIDEO_FPS));
                 sendCmd(VIDEO_ENCODER_INIT, q.toByteArray());
+                markSizeRequest(targetW, targetH);
                 log("→ VIDEO_ENCODER_INIT " + targetW + "x" + targetH + "@" + VIDEO_FPS
                         + "（按仪表要的尺寸向 CarWith 取流；实测 CarWith 仍按 30fps 出流，这一项它不一定听）");
             }
