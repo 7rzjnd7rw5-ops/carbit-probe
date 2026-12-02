@@ -2325,6 +2325,34 @@ public class MainActivity extends Activity implements Net.Log {
         return null;
     }
 
+    /**
+     * 8.133：本机是否已经挂在一个 P2P 组里（介面名以 p2p 开头且有非回环 IPv4）。
+     * 22:34 那份日志：p2p-wlan0-0 = 192.168.0.2，组主 192.168.0.1，5 个端口全不通。
+     * 组是活的（地址都拿上了），只是仪表不像"常驻服务端"——它要等我们开监听才反连 10922。
+     * 以前只认 192.168.13. 这一段的复用，192.168.0.x 的咕咕行车机一律被判"不认这个网段"，
+     * 于是拿着能用的组反而不开流。这里改成按介面名判定，跟网段无关。
+     */
+    private boolean selfOnP2pIface() {
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> en =
+                    java.net.NetworkInterface.getNetworkInterfaces();
+            if (en == null) return false;
+            while (en.hasMoreElements()) {
+                java.net.NetworkInterface ni = en.nextElement();
+                if (ni == null || !ni.isUp()) continue;
+                String nm = ni.getName();
+                if (nm == null || !nm.startsWith("p2p")) continue;
+                java.util.Enumeration<java.net.InetAddress> as = ni.getInetAddresses();
+                while (as.hasMoreElements()) {
+                    java.net.InetAddress a = as.nextElement();
+                    if (!(a instanceof java.net.Inet4Address)) continue;
+                    if (!a.getHostAddress().startsWith("127.")) return true;
+                }
+            }
+        } catch (Throwable ignored) { }
+        return false;
+    }
+
     /** 8.64：把网关上的仪表端口扫一遍，返回第一个通的端口号，全不通返回 0。 */
     private int probeDashPorts(String gw) {
         for (int p : Proto.DASH_PROBE_PORTS) {
@@ -2528,8 +2556,8 @@ public class MainActivity extends Activity implements Net.Log {
                 // 但仪表不是常驻服务端：它要等我们开监听才反连，所以"端口全不通"根本不是死组的证据。
                 // 以前一律判死组去拆组重连，结果 removeGroup 报 wifi 正忙拆不掉、connect 又因为组已存在
                 // 拿不到回调 → 卡在那儿一动不动。P2P 客户端地址就说明组是活的，先复用开监听。
-                if (self.startsWith("192.168.13.")) {
-                    line("· 本机在 P2P 客户端地址 " + self + "，网关 " + guess + "，仪表端口还没开——"
+                if (self.startsWith("192.168.13.") || selfOnP2pIface()) {
+                    line("· 本机在 P2P 组里 " + self + "（组主 " + guess + "），仪表端口还没开——"
                             + "仪表是等我们开监听才反连的，先复用这个组直接开（15 秒 0 台仪表连入再拆组重连）");
                     gw = guess;
                     ui.postDelayed(new Runnable() { @Override public void run() {
