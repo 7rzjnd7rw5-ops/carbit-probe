@@ -1929,6 +1929,7 @@ public class MainActivity extends Activity implements Net.Log {
     private volatile boolean hotspotTried;
     private volatile String dashSelfIp;
     private volatile String dashWifiBssid;          // 8.127：码里带 mac 时用它锁定热点 BSSID
+    private volatile String dashSsidTail;           // 8.132：这张码的 SSID 末四位，连上后拿真 BSSID 反向验
     private volatile boolean dashWifiRetriedNoBssid;
 
     private void releaseDashWifi() {
@@ -1972,7 +1973,16 @@ public class MainActivity extends Activity implements Net.Log {
             android.net.wifi.WifiNetworkSpecifier.Builder sb =
                     new android.net.wifi.WifiNetworkSpecifier.Builder()
                             .setSsid(ssid).setWpa2Passphrase(pwd);
-            final String bssid = dashWifiRetriedNoBssid ? null : dashWifiBssid;
+            // 8.132：码里没 mac 时，用上一轮握手从 HUID 反推出的 MAC 兜底（DS625X 这类车只能这么拿到 BSSID）
+            String bssidSrc = dashWifiBssid;
+            boolean bssidFromHuid = false;
+            if (bssidSrc == null && Proto.dashMacHint != null
+                    && Proto.ssidTailMatchesMac(ssid, Proto.dashMacHint)) {
+                bssidSrc = Proto.dashMacHint;
+                bssidFromHuid = true;
+            }
+            final String bssid = dashWifiRetriedNoBssid ? null : bssidSrc;
+            final boolean bssidHuid = bssidFromHuid;
             boolean locked = false;
             if (bssid != null && bssid.trim().length() == 17 && android.os.Build.VERSION.SDK_INT >= 29) {
                 try {
@@ -1982,7 +1992,7 @@ public class MainActivity extends Activity implements Net.Log {
                     line("· 码里的 mac 用不了（" + bssid + "）：" + t + " → 只按 SSID 连");
                 }
             }
-            if (locked) line("· 按码里的 MAC 锁定热点 BSSID " + bssid + "（防止旁边同名车）");
+            if (locked) line("· 按" + (bssidHuid ? "握手反推的" : "码里的") + " MAC 锁定热点 BSSID " + bssid + "（防止旁边同名车）");
             final boolean lockedBssid = locked;
             android.net.wifi.WifiNetworkSpecifier spec = sb.build();
             android.net.NetworkRequest req = new android.net.NetworkRequest.Builder()
@@ -1998,6 +2008,23 @@ public class MainActivity extends Activity implements Net.Log {
                     dashWifiNet = net;
                     try { cm.bindProcessToNetwork(net); } catch (Throwable t) {
                         line("· 进程网络没绑上：" + t);
+                    }
+                    // 8.132：连上之后反验一把——厂商拿 MAC 后两字节当 SSID 末四位，七台实测全对，
+                    // 对不上说明连到的是旁边另一台同名车（这台车不是我们要投的那台）。
+                    try {
+                        android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager)
+                                getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                        String ab = wm == null ? null : wm.getConnectionInfo().getBSSID();
+                        if (ab == null || ab.length() != 17 || ab.equalsIgnoreCase("02:00:00:00:00:00")) {
+                            line("· 系统没给当前热点的 BSSID，尾号 " + Proto.ssidTail(ssid) + " 这次验不了");
+                        } else if (Proto.ssidTailMatchesMac(ssid, ab)) {
+                            line("· 校验通过：已连热点 BSSID " + ab + " 后两字节 = SSID 末四位 "
+                                    + Proto.ssidTail(ssid) + "，连的就是这台车");
+                        } else {
+                            line("！注意：已连热点 BSSID " + ab + " 与 SSID 末四位 " + Proto.ssidTail(ssid)
+                                    + " 不一致 —— 可能连到了另一台同名车");
+                        }
+                    } catch (Throwable ignored) {
                     }
                     line("· 热点已连上，正在验仪表端口…");
                     new Thread(new Runnable() {
@@ -3439,19 +3466,21 @@ public class MainActivity extends Activity implements Net.Log {
         // 现场看着就像"Wi-Fi Direct 扫描被删了"。码之间的差异只留在"热点兜底怎么连"上。
         final boolean hotspotFirst = false;
         hotspotTried = false;
+        dashSsidTail = Proto.ssidTail(ssid);
         if (hasMac) line("· 热点兜底时会用码里的 MAC 锁 BSSID；P2P 仍然优先");
-        else line("· 这张码没带 mac（部分批次没有）→ 热点兜底只能按 SSID 连，无 BSSID 锁定");
+        else line("· 这张码没带 mac（部分批次没有）→ 热点兜底先按 SSID 连，连上后再用真 BSSID 后两字节对尾号 "
+                + dashSsidTail + " 验一次");
         // 8.129：码内自洽校验 —— 厂商用 MAC 末四位当 SSID 后缀（13d1/b98c 都对得上），
         // 不一致说明这张码贴错车或者扫串了。
         if (hasMac) {
-            String s4 = ssid.length() >= 4 ? ssid.substring(ssid.length() - 4) : ssid;
-            String digits = qrMac.replace(":", "").replace("-", "").replace("%3A", "").toLowerCase();
-            String m4 = digits.length() >= 4 ? digits.substring(digits.length() - 4) : digits;
-            if (s4.equalsIgnoreCase(m4)) {
-                line("· 校验通过：SSID 末四位 " + s4 + " = mac 末四位 " + m4 + "，这张码和这台车对得上");
+            String s4 = Proto.ssidTail(ssid);
+            if (Proto.ssidTailMatchesMac(ssid, qrMac)) {
+                line("· 校验通过：SSID 末四位 " + s4 + " = mac 末四位 " + s4 + "，这张码和这台车对得上");
             } else {
-                line("！注意：SSID 末四位 " + s4 + " 与 mac 末四位 " + m4 + " 不一致，码可能贴错车 / 扫串了");
+                line("！注意：SSID 末四位 " + s4 + " 与 mac 后两字节对不上，码可能贴错车 / 扫串了");
             }
+        } else {
+            line("· 这张码没有 mac 可比，尾号 " + dashSsidTail + " 先记下，连上热点后拿真 BSSID 复核");
         }
         if (hotspotFirst) {
             line("扫码完成 → 策略：先连热点「" + ssid + "」（BSSID 锁定）→ 不通再走 Wi‑Fi Direct");

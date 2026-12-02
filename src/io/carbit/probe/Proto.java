@@ -163,6 +163,40 @@ public final class Proto {
     /** 仪表侧值得一试的端口：谁通不一定，扫一遍就知道这台的网段对不对。 */
     public static final int[] DASH_PROBE_PORTS = {10921, 10920, 10710, 10711, 10930};
 
+    /** 8.132：握手时从车机 HUID 反推出的 MAC，热点兜底时当 BSSID 锁定用（码里没 mac 的车靠这条）。 */
+    public static volatile String dashMacHint;
+
+    /** 8.132：车机屏上的 HUID 形如 CARBITDC0D308A3978（CARBIT + 12 位十六进制）→ dc:0d:30:8a:39:78。 */
+    public static String macFromHuid(String huid) {
+        if (huid == null) return null;
+        String h = huid.trim().toUpperCase(java.util.Locale.ROOT);
+        String hex = null;
+        if (h.startsWith("CARBIT") && h.length() == 18) hex = h.substring(6);
+        else if (h.matches("[0-9A-F]{12}")) hex = h;
+        if (hex == null || hex.length() != 12) return null;
+        StringBuilder sb = new StringBuilder(17);
+        for (int i = 0; i < 12; i += 2) {
+            if (i > 0) sb.append(':');
+            sb.append(hex.substring(i, i + 2).toLowerCase(java.util.Locale.ROOT));
+        }
+        return sb.toString();
+    }
+
+    /** 8.132：厂商用 MAC 后两字节当 SSID 末四位（13d1 → 13:d1），已实测七台全对。 */
+    public static boolean ssidTailMatchesMac(String ssid, String mac) {
+        if (ssid == null || mac == null) return false;
+        String s4 = ssid.length() >= 4 ? ssid.substring(ssid.length() - 4) : ssid;
+        String d = mac.replace(":", "").replace("-", "");
+        if (d.length() < 4) return false;
+        return s4.equalsIgnoreCase(d.substring(d.length() - 4));
+    }
+
+    /** 取 SSID 末四位（校验用）。 */
+    public static String ssidTail(String ssid) {
+        if (ssid == null) return "";
+        return ssid.length() >= 4 ? ssid.substring(ssid.length() - 4) : ssid;
+    }
+
     /** 按扫码得到的 modelid 认车型（认不出就如实显示未知）。 */
     public static String modelName(String modelId) {
         if (modelId == null) return "未知车型";

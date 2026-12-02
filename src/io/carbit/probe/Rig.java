@@ -1479,6 +1479,23 @@ public final class Rig {
                             + " supportScreenMirroring=" + grab(body, "supportScreenMirroring")
                             + " supportRVForAdb=" + grab(body, "supportRVForAdb")
                             + " supportScreenTouch=" + grab(body, "supportScreenTouch"));
+                    // 8.132：车机 HUID 里藏着完整 MAC（CARBIT + 12 位 hex），DS625X 这类码里不给 mac 的车，
+                    // 只能靠握手这一步把它反推出来，热点兜底才有 BSSID 可锁。
+                    {
+                        String hm = Proto.macFromHuid(carHuid);
+                        if (hm != null) {
+                            Proto.dashMacHint = hm;
+                            if (Proto.ssidTailMatchesMac(Proto.DASH_SSID, hm)) {
+                                log.line("[PXC反连] 握手反推 MAC " + hm + "（HUID " + carHuid + "）→ 与 SSID 末四位 "
+                                        + Proto.ssidTail(Proto.DASH_SSID) + " 一致 ✓");
+                            } else {
+                                log.line("！[PXC反连] 握手反推 MAC " + hm + "（HUID " + carHuid + "）与 SSID 末四位 "
+                                        + Proto.ssidTail(Proto.DASH_SSID) + " 不一致 —— 可能连到了另一台车");
+                            }
+                        } else if (carHuid != null && carHuid.length() > 0) {
+                            log.line("·[PXC反连] HUID " + carHuid + " 不是 CARBIT+MAC 格式，反推不出 MAC（这类是咕咕行编号）");
+                        }
+                    }
                     // 真机 CarWith 收到车机信息后必须回一条 0x10011（CMD+1）+ 手机信息 JSON，
                     // 车机拿到这份“手机能力/身份”才会把“投屏”放出来。之前一直没回，所以它只握手不投。
                     byte[] info = phoneInfoJson().getBytes(java.nio.charset.StandardCharsets.UTF_8);
