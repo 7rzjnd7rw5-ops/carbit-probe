@@ -1039,6 +1039,24 @@ public class FakeHu {
                         if (running && videoFrames == 0)
                             log("· START 后 4 秒仍是 0 数据帧（视频通道控制帧 " + videoCtrl + " 个）——"
                                     + "手机端没有真出流，不是我们读的问题");
+                        // 8.117：15:18 那轮仪表连进来、占位帧一直在推，但 CarWith 从头到尾 0 帧。
+                        // 我们一直按仪表要的 1024x608 要流，厂商回的却是 832x480：很可能它按这个尺寸
+                        // 建不出编码器，就干脆不吐帧。这里按“厂商自己报的尺寸”再要一次（最多 2 次）。
+                        for (int i = 1; i <= 2 && running && videoFrames == 0; i++) {
+                            try { Thread.sleep(2000); } catch (Throwable ignored) { }
+                            if (!running || videoFrames > 0) return;
+                            int w = vendorW > 0 ? vendorW : targetW, h = vendorH > 0 ? vendorH : targetH;
+                            log("· 6 秒仍 0 数据帧 → 按厂商自报的 " + w + "x" + h + " 再来一次 INIT+START（第 "
+                                    + i + "/2 次）；仪表要 " + targetW + "x" + targetH + "，差多少由 GPU 缩放补");
+                            try {
+                                ByteArrayOutputStream q = new ByteArrayOutputStream();
+                                q.write(pbInt(1, w)); q.write(pbInt(2, h)); q.write(pbInt(3, VIDEO_FPS));
+                                sendCmd(VIDEO_ENCODER_INIT, q.toByteArray());
+                                markSizeRequest(w, h);
+                                Thread.sleep(150);
+                                sendCmd(VIDEO_ENCODER_START, new byte[0]);
+                            } catch (Throwable t) { log("× 重建编码器失败 " + t); }
+                        }
                     } }, "fakehu-vid0").start();
                 } else if (type == 65574) {
                     // 8.109：CarLife 每次连上 1.2 秒后固定发这一条（44 字节），以前只当未知命令记个长度。
