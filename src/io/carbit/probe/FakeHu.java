@@ -69,6 +69,9 @@ public class FakeHu {
     public static volatile int targetW = VIDEO_W, targetH = VIDEO_H;
     /** 当前在跑的实例：尺寸变了要它重建编码器 */
     private static volatile FakeHu current;
+
+    /** 8.115：拿当前在跑的那个实例（Rig 要回头向厂商补要尺寸）。 */
+    public static FakeHu active() { return current; }
     /** 尺寸容差：和默认值差 32px 以内算同一档，避免 1022x608 这种小抖动反复重启 */
     private static final int SIZE_TOL = 32;
 
@@ -287,6 +290,48 @@ public class FakeHu {
     public static void markSizeRequest(int w, int h) {
         if (w <= 0 || h <= 0) return;
         sizeReqW = w; sizeReqH = h; sizeReqAt = System.currentTimeMillis();
+    }
+
+    /** 8.115：厂商在 VIDEO_ENCODER_INIT_DONE 里回的“我实际按多大出流”（解出来的 1/2 字段）。
+     *  以前只把这包十六进制打出来，人得自己算；现在解出来记着，Rig 判“要不要转码”时一并看。 */
+    public static volatile int vendorW, vendorH;
+
+    /** 8.115：向厂商（CarLife/CarWith）再要一次指定尺寸。
+     *  仪表和厂商给的尺寸对不上时用：厂商要是真听了，就能回点对点透传，省掉一次重编码。 */
+    public void requestVideoSize(int w, int h) {
+        if (w <= 0 || h <= 0) return;
+        if (cmdOut == null) { log("· 命令通道(7240)还没通，先不重发尺寸请求"); return; }
+        try {
+            ByteArrayOutputStream q = new ByteArrayOutputStream();
+            q.write(pbInt(1, w)); q.write(pbInt(2, h)); q.write(pbInt(3, VIDEO_FPS));
+            sendCmd(VIDEO_ENCODER_INIT, q.toByteArray());
+            markSizeRequest(w, h);
+            log("→ 再发 VIDEO_ENCODER_INIT " + w + "x" + h + "@" + VIDEO_FPS
+                    + "（仪表要 " + targetW + "x" + targetH + "，再向厂商要一次）");
+        } catch (Throwable t) { log("× 重发尺寸请求失败 " + t); }
+    }
+
+    /** 8.115：解 VIDEO_ENCODER_INIT_DONE 里的 {1:宽, 2:高, 3:fps}。解析失败返回 null。 */
+    static int[] pbWH(byte[] b) {
+        try {
+            int[] out = new int[3];
+            int i = 0, n = b.length;
+            while (i < n) {
+                int key = b[i++] & 0xff;
+                int field = key >>> 3, wt = key & 7;
+                if (wt != 0) return null;
+                int shift = 0, val = 0;
+                while (i < n) {
+                    int c = b[i++] & 0xff;
+                    val |= (c & 0x7f) << shift;
+                    if ((c & 0x80) == 0) break;
+                    shift += 7;
+                }
+                if (field >= 1 && field <= 3) out[field - 1] = val;
+            }
+            if (out[0] <= 0 || out[1] <= 0) return null;
+            return out;
+        } catch (Throwable t) { return null; }
     }
 
     /** 距上次请求尺寸过了多久；从没请求过返回 -1。 */
@@ -978,7 +1023,13 @@ public class FakeHu {
                     log("← 版本匹配 matchStatus=" + st + (st == 1 ? "  √ 通过" : "  × 不匹配"));
                     try { auth.onVersionMatchStatus(st); flushAuth(); } catch (Throwable t) { }
                 } else if (type == VIDEO_ENCODER_INIT_DONE) {
-                    log("← VIDEO_ENCODER_INIT_DONE " + hex(pl) + "（编码器已按此尺寸就绪）");
+                    int[] wh = pbWH(pl);
+                    if (wh != null) { vendorW = wh[0]; vendorH = wh[1]; }
+                    log("← VIDEO_ENCODER_INIT_DONE " + hex(pl) + "（编码器已就绪"
+                            + (wh == null ? "，尺寸没解出来" : "：厂商按 " + wh[0] + "x" + wh[1] + "@" + wh[2] + "fps 出流")
+                            + (wh != null && targetW > 0 && (wh[0] != targetW || wh[1] != targetH)
+                                ? "，和仪表要的 " + targetW + "x" + targetH + " 不一致 → 走强制缩放" : "")
+                            + "）");
                     try { sendCmd(VIDEO_ENCODER_START, new byte[0]); log("→ VIDEO_ENCODER_START"); }
                     catch (Exception e) { log("× START 发送失败 " + e); }
                     // 8.110：START 之后 4 秒还没有一个数据帧，就把"控制帧收到几个"写清楚，

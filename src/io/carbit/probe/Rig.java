@@ -190,11 +190,25 @@ public final class Rig {
         // 8.74：只有仪表真的声明过尺寸（RV_CONFIG_CAPTURE）才判定"尺寸不符"。没声明时
         // targetW/H 只是我们的默认 1024x608，拿它当标准会把 1024x576 误判成不符，
         // 17:51 那份日志就是这样白起了一次转码（而且转码 4 秒编出 0 帧）。
+        // 8.115：厂商（CarWith）要是后来真按仪表尺寸出流了，把转码关掉回点对点透传 ——
+        // 少一次解码+重编，画质也是原样，功耗低一截。这是“能点对点就透传”的反向兑现。
+        if (txMode && sizeKnown && !sizeMismatch) {
+            txMode = false;
+            Transcode.stop();
+            if (slog != null) slog.line("· 厂商已按 " + dw + "x" + dh + " 出流 → 关掉转码，回到点对点透传");
+        }
         if (!txMode && sizeMismatch && reqSettled && txAutoTry < TX_MAX_TRY) {
             txAutoTry++;
             if (slog != null) slog.line("· 请求过 " + dw + "x" + dh + "，等了 "
                     + (sinceReq / 1000f) + " 秒 CarWith 仍出 " + srcW + "x" + srcH
                     + "（第 " + txAutoTry + "/" + TX_MAX_TRY + " 次）→ 转码（直传会花屏）");
+            // 8.115：先不谈技术手段，尽可能再从厂商那边要一次仪表尺寸。
+            // 它要真听了（源变成 800x480），下一帧就会被上面那条判回透传，转码白起也不要紧。
+            if (!vendorReReq) {
+                vendorReReq = true;
+                FakeHu fh = FakeHu.active();
+                if (fh != null) fh.requestVideoSize(dw, dh);
+            }
             Transcode.setCsd(rvSpsPps);
             Transcode.setSrcSize(srcW, srcH);
             if (Transcode.start(dw, dh, rvBitrate > 0 ? rvBitrate : 4194304, slog)) {
@@ -287,6 +301,8 @@ public final class Rig {
     private static boolean txWaitLogged;
     /** 8.114：尺寸不符又起不了转码时，宁可停帧也不直传错尺寸（直传必花），这条只打一次。 */
     private static boolean txNoPushLogged;
+    /** 8.115：尺寸不符时是否已经补要过厂商尺寸（只补一次，别把厂商那边刷保守）。 */
+    private static boolean vendorReReq;
     private static long rvTxFrames;
 
     /** 转码通路出来的帧回灌到同一条待取队列，仪表那边完全感知不到模式差别。 */
@@ -785,7 +801,7 @@ public final class Rig {
 
         // 8.53：转码模式在这时候把编解码器拉起来，尺寸先用仪表要求的 1024x608
         rvTxFrames = 0;
-        txAutoTry = 0; txWaitLogged = false; sizeUnknownLogged = 0; txNoPushLogged = false;
+        txAutoTry = 0; txWaitLogged = false; sizeUnknownLogged = 0; txNoPushLogged = false; vendorReReq = false;
         if (txMode) {
             // 8.72：尺寸优先用仪表在 RV_CONFIG_CAPTURE 里要的，没有才退回配置/默认值
             int w = FakeHu.targetW > 0 ? FakeHu.targetW : (cfgW > 0 ? cfgW : 1024);
