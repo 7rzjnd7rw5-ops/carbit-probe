@@ -1091,8 +1091,10 @@ public final class Rig {
                                         log.line("   [" + port + "] cmd=0x0072 拉帧 #" + rvReqCount);
                                     }
                                 } else {
+                                    // 8.124：len<=64 之外，0x0010 之类的长报文以前整段不落日志，等于瞎猜。
                                     log.line("   [" + port + "] cmd=0x" + String.format("%04X", cmd) + " len=" + len
-                                            + (len > 0 && len <= 64 ? " body=" + Proto.hex(body) : ""));
+                                            + (len > 0 && (len <= 64 || cmd == 0x0010 || cmd == 0x10740 || cmd == 0x10630)
+                                                ? " body=" + Proto.hex(body) : ""));
                                 }
                                 if (port == 10921 && cmd == 0x0040) {          // REQ_HEARTBEAT
                                     rvLastHbMs = System.currentTimeMillis();     // 8.50：记下心跳时刻，和拉帧一起比对
@@ -1132,6 +1134,15 @@ public final class Rig {
                                     log.line("   [" + port + "] RV_CONFIG_CAPTURE " + w + "x" + h + " fps=" + wantFps
                                             + " encoder=" + wantEnc + " bitrate=" + bitrate
                                             + " 要我们把 H264 推给它");
+                                    // 8.124：这条报文 204 字节，我们只解了前 24 个字节。把全部 int32 字段摊开打出来，
+                                    // 好让"在仪表上手动改一次分辨率"前后的报文能逐字段对比，看看存分辨率的字段是哪个。
+                                    log.line("   [" + port + "] CONFIG 原文 " + Proto.hex(body));
+                                    StringBuilder fb = new StringBuilder("   [" + port + "] CONFIG 全字段(int32 小端)：");
+                                    for (int off = 4; off + 4 <= len; off += 4) {
+                                        fb.append(off).append('=').append(le32(body, off));
+                                        if (off + 4 < len) fb.append(' ');
+                                    }
+                                    log.line(fb.toString());
                                     // 回 RLY_RV_CONFIG_CAPTURE(0x0011)：8B ReqBase + 8B RlyConfigCapture
                                     //   RlyConfigCapture = encoder(int) captureWidth(short) captureHeight(short)
                                     byte[] ry = new byte[16];
