@@ -63,6 +63,23 @@ public final class Rig {
     public static boolean rvArmedFlag() { return rvArmed; }
     private static int rvW = 1024, rvH = 608, rvBitrate = 4194304;
     private static int rvFrame, rvSent, rvNull, rvReqCount;
+
+    /** 8.122：主界面标题旁边那一行"车机请求的分辨率/码率"，进车机对照调的时候直接看它。 */
+    public static String dashSpecText() {
+        String br = String.format(java.util.Locale.US, "%.1f", rvBitrate / 1000000f);
+        return "车机 " + (FakeHu.dashDeclared ? "" : "默认 ") + FakeHu.targetW + "x" + FakeHu.targetH
+                + " · " + br + "M";
+    }
+
+    /** 8.122：点胶囊时复制到剪贴板的完整一行，把"仪表要的 / 我们实际出的 / 走哪条路"都写清楚。 */
+    public static String dashSpecDetail() {
+        int sw = H264Preview.videoW(0), sh = H264Preview.videoH(0);
+        return "仪表请求 " + FakeHu.targetW + "x" + FakeHu.targetH
+                + (FakeHu.dashDeclared ? "（仪表已声明）" : "（仪表还没声明，这是我们的默认值）")
+                + " · 码率 " + String.format(java.util.Locale.US, "%.2f", rvBitrate / 1000000f) + "Mbps"
+                + " · 我们实际出流 " + sw + "x" + sh
+                + " · 推流方式 " + (txMode ? "转码" : "透传");
+    }
     private static long rvBytes;
 
     // CarWith 来的真帧：直接转给仪表（不再自己编码）

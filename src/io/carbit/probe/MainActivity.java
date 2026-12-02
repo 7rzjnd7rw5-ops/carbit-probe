@@ -398,6 +398,22 @@ public class MainActivity extends Activity implements Net.Log {
         wcLp.topMargin = dp(3);
         pillCol.addView(wifiChip, wcLp);
 
+        // ── 车机分辨率胶囊：显示仪表（RV_CONFIG_CAPTURE）当前要的尺寸和码率，进车机调的时候照着对 ──
+        dashChip = new TextView(this);
+        dashChip.setText("车机 —");
+        dashChip.setTextSize(10);
+        dashChip.setTypeface(Typeface.DEFAULT_BOLD);
+        dashChip.setPadding(dp(7), dp(3), dp(7), dp(3));
+        dashChip.setBackground(roundBg(0x1A8C97A6, 11, 0));
+        dashChip.setTextColor(0xFF9FB0C4);
+        dashChip.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { onDashChipClick(); }
+        });
+        LinearLayout.LayoutParams dcLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dcLp.topMargin = dp(3);
+        pillCol.addView(dashChip, dcLp);
+
         LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         pcLp.leftMargin = dp(8);
@@ -1228,6 +1244,8 @@ public class MainActivity extends Activity implements Net.Log {
     /** 每秒刷新“本轮体检”一行：告诉用户什么时候可以点下一个变体。 */
     private void updateRound() {
         updateWifiChip();
+        updateDashChip();
+        updateDashChip();
         if (readyView == null) return;
         long start = Rig.roundStartAt;
         if (start == 0) {
@@ -1894,6 +1912,8 @@ public class MainActivity extends Activity implements Net.Log {
     private volatile boolean p2pReady = false;
     /** 顶部 WiFi 体检胶囊：WiFi 关着就拦下扫描/投屏。 */
     private TextView wifiChip;
+    /** 8.122：车机当前请求的分辨率/码率，常驻标题右侧。 */
+    private TextView dashChip;
     private volatile boolean wifiPanelShown;   // WiFi 关着期间只自动弹一次面板，别反复打断 */
     private int wifiOffTicks;
 
@@ -2142,6 +2162,32 @@ public class MainActivity extends Activity implements Net.Log {
             wifiChip.setText("WiFi 关");
             wifiChip.setTextColor(0xFFFF7A7A);
             wifiChip.setBackground(roundBg(0x1AFF6B6B, 11, 0));
+        }
+    }
+
+    /** 8.122：每秒刷新车机分辨率胶囊。仪表一报 RV_CONFIG_CAPTURE 就会立刻变。 */
+    private void updateDashChip() {
+        if (dashChip == null) return;
+        String want;
+        try { want = Rig.dashSpecText(); } catch (Throwable t) { return; }
+        if (want.contentEquals(dashChip.getText())) return;
+        dashChip.setText(want);
+        boolean declared = FakeHu.dashDeclared;
+        dashChip.setTextColor(declared ? 0xFF9FD8FF : 0xFF9FB0C4);
+        dashChip.setBackground(roundBg(declared ? 0x264C8DFF : 0x1A8C97A6, 11, 0));
+    }
+
+    /** 8.122：点一下把"仪表要的尺寸 / 我们实际出的 / 走哪条路"整行复制走，方便进车机对照或发我。 */
+    private void onDashChipClick() {
+        String t;
+        try { t = Rig.dashSpecDetail(); } catch (Throwable e) { t = "读不到车机分辨率"; }
+        try {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("车机分辨率", t));
+            Toast.makeText(MainActivity.this, "已复制：" + t, Toast.LENGTH_LONG).show();
+        } catch (Throwable e) {
+            line("· " + t);
         }
     }
 
