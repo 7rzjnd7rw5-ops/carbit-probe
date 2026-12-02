@@ -110,6 +110,8 @@ public final class Rig {
     private static long rvLastKeyMs, rvLastSize, rvStaticRun;
     private static volatile byte[] rvSpsPps;
     private static int rvCarCount, rvCarUsed;
+    /** 8.100：最后一次收到 CarWith 真实帧的时刻（判断"是我方卡了还是仪表撒手了"）。 */
+    private static volatile long rvLastCarMs;
 
     /** 8.34：熄屏观测。只读计数，不动任何状态。 */
     public static String statsLine() {
@@ -194,6 +196,7 @@ public final class Rig {
             if (Transcode.feed(p)) { beat(); return; }
         }
         rvCarCount++;
+        rvLastCarMs = rvCarMs;
         if (key) { rvKey++; rvLastKeyMs = rvCarMs; rvLastKey = p; rvLastKeyAt = rvCarMs; }
         enqueue(p, key);
         beat();
@@ -245,6 +248,7 @@ public final class Rig {
         if (p == null || p.length == 0) return;
         rvTxFrames++;
         rvCarCount++;
+        rvLastCarMs = System.currentTimeMillis();
         if (key) { rvKey++; rvLastKeyMs = System.currentTimeMillis(); }
         enqueue(p, key);
         beat();
@@ -681,6 +685,12 @@ public final class Rig {
         return t == 0 ? -1 : System.currentTimeMillis() - t;
     }
 
+    /** 8.100：距上一次 CarWith 真实帧过了多少毫秒；从没收到过返回 -1。 */
+    public static long msSinceCarFrame() {
+        long t = rvLastCarMs;
+        return t == 0 ? -1 : System.currentTimeMillis() - t;
+    }
+
     /** 8.50：距上一次 10921 心跳过了多少毫秒；从没收到过返回 -1。 */
     public static long msSinceHb() {
         long t = rvLastHbMs;
@@ -702,7 +712,7 @@ public final class Rig {
         appCtx = ctx;
         frames.clear();
         framesPushed = 0; bytesPushed = 0; streaming = false;
-        rvSent = 0; rvBytes = 0; rvCarCount = 0; rvCarUsed = 0; rvLastPullMs = 0;
+        rvSent = 0; rvBytes = 0; rvCarCount = 0; rvCarUsed = 0; rvLastPullMs = 0; rvLastCarMs = 0;
         rvLastReplyMs = 0; rvIdleSent = 0;
         rvStartAt = System.currentTimeMillis(); rvWaitMsSum = 0; rvWaitN = 0; rvFreshReplies = 0; rvPaceAt = 0; rvTrim = 0;
         rvDropped = 0; rvDroppedIdle = 0; rvKey = 0; rvGaps = 0; rvQ.clear();

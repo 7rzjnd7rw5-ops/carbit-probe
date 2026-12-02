@@ -135,6 +135,7 @@ public class MainActivity extends Activity implements Net.Log {
             }
         };
         ui.post(roundTick);
+        startStallProbe();
         ui.postDelayed(new Runnable() { @Override public void run() { watchdogTick(); } }, 1500);
         // 启动自检：车通电后仪表往往会自己把 P2P 组建好，App 一开就查，有组就自动开投屏，不用点按钮
         ui.postDelayed(new Runnable() { @Override public void run() { bootPoll(); } }, 1500);
@@ -1798,6 +1799,10 @@ public class MainActivity extends Activity implements Net.Log {
     private Button txModeBtn;
     private long silentObserveAt;
     private boolean silentGaveUp;
+    private boolean localStallSeen;   // 8.100：仪表停拉的同时 CarWith 也断帧（多半是本机卡顿）
+    private boolean localStallFixed;  // 8.100：本机断帧超 12 秒，已经当取流死处理过一次
+    private volatile boolean stallProbeOn;
+    private long lastStallReportAt;
     private int silentFixes;
     private boolean autoReboot;        // 8.36：这次 doStartAll 是看门狗发起的
     private long lastStartAt;          // 8.38：上次真正开投屏的时刻，用于拦住重复启动
@@ -2354,10 +2359,50 @@ public class MainActivity extends Activity implements Net.Log {
         silentModeBtn.setTextColor(silentHalfMode ? 0xFF7FD1A0 : 0xFFD9A441);
     }
 
+    /** 8.100：主线程卡顿探针。日志里只会看到"卡了 7.7 秒"，看不到卡在哪；这里每 400ms 往主线程
+     *  投一个测时任务，它被拖多久就说明主线程被占多久，顺手带上当时的投屏计数，方便对上时间线。 */
+    private void startStallProbe() {
+        if (stallProbeOn) return;
+        stallProbeOn = true;
+        Thread t = new Thread(new Runnable() {
+            @Override public void run() {
+                while (stallProbeOn) {
+                    final long t0 = System.currentTimeMillis();
+                    final java.util.concurrent.CountDownLatch latch =
+                            new java.util.concurrent.CountDownLatch(1);
+                    ui.post(new Runnable() {
+                        @Override public void run() {
+                            try {
+                                long d = System.currentTimeMillis() - t0;
+                                if (d >= 1000 && System.currentTimeMillis() - lastStallReportAt >= 5000) {
+                                    lastStallReportAt = System.currentTimeMillis();
+                                    long pull = Rig.msSincePull();
+                                    long car = Rig.msSinceCarFrame();
+                                    line("· ⚠ 主线程卡顿 " + d + "ms（CarWith帧=" + Rig.carFrames()
+                                            + " ｜距上一帧 " + (car < 0 ? "从未" : car + "ms")
+                                            + " ｜仪表停拉 " + (pull < 0 ? "从未" : pull + "ms")
+                                            + "）");
+                                }
+                            } catch (Throwable ignored) { }
+                            latch.countDown();
+                        }
+                    });
+                    try { latch.await(3, java.util.concurrent.TimeUnit.SECONDS); } catch (Throwable ignored) { }
+                    try { Thread.sleep(400); } catch (Throwable ignored) { }
+                }
+            }
+        }, "stall-probe");
+        t.setDaemon(true);
+        t.start();
+    }
+
     /** 每 3 秒看一眼：投屏"活着"但其实收不到关键帧了（锁屏/熄屏后 CarWith 不再发 IDR），就整段重连。 */
     private void watchdogTick() {
         try {
             if (wasStreaming) {
+                // 8.100：CarWith 帧一恢复就把"本机卡顿"两个标记清掉
+                long cg0 = Rig.msSinceCarFrame();
+                if (cg0 >= 0 && cg0 < 1500) { localStallSeen = false; localStallFixed = false; }
                 if (rig == null || !rig.isRunning()) {
                     if (Rig.carFrames() > 0) { line("· 投屏断了，自动重连一次"); doStartAll(); }
                 } else if (Rig.starved()) {
@@ -2368,7 +2413,27 @@ public class MainActivity extends Activity implements Net.Log {
                     // 8.50：先开一个 15 秒观测窗口，什么都不做，只看它会不会自己回来。
                     // 这一步是为了区分"仪表 App 崩了/切走了"和"它在等我们某个东西"：
                     // 崩了就一直不说话；等东西的话，窗口里往往能看到它先探一下再恢复。
-                    if (!silentHalfMode) {
+                    // 8.100：先分清"仪表撒手"还是"我们自己卡住了"。08:23 那份日志里仪表停拉 7.7 秒，
+                    // 同一段时间 CarWith 帧只涨了 2 帧 —— 是整进程卡顿，却被按"仪表撒手"做了半重连。
+                    long carGap = Rig.msSinceCarFrame();
+                    if (carGap >= 12000 && !localStallFixed) {
+                        localStallFixed = true;
+                        line("· ⚠ CarWith 也断帧已 " + (carGap / 1000) + " 秒（仪表停拉 "
+                                + (Rig.msSincePull() / 1000) + " 秒）→ 这不像仪表，当取流死了，全量重连一次");
+                        silentRebooting = true;
+                        doStopAll();
+                        ui.postDelayed(new Runnable() { @Override public void run() {
+                            silentRebooting = false;
+                            autoReboot = true;
+                            try { doStartAll(); } finally { autoReboot = false; }
+                        } }, 1500);
+                    } else if (carGap > 2500) {
+                        if (!localStallSeen) {
+                            localStallSeen = true;
+                            line("· ⚠ 仪表停拉 " + (Rig.msSincePull() / 1000) + " 秒，但 CarWith 也断了 "
+                                    + (carGap / 1000) + " 秒 → 更像本机卡顿/取流停，不判仪表撒手，先等它自己回");
+                        }
+                    } else if (!silentHalfMode) {
                         // 全量模式（8.48 及以前的老办法）：不观测，停掉取流整段重来。
                         // 8.52：既然半重连有风险（万一仪表就认“重开一次”），两种都留着，界面上按钮切。
                         if (silentFixes >= 3) {
