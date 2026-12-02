@@ -40,6 +40,11 @@ public class H264Preview {
     private long ptsUs = 0;
     private boolean warnedSurface = false;
     private volatile boolean staleCodec;
+    /** 8.136：codec 的所有 native 调用都过这把锁。
+     *  12-02 22:47 重连时出现「IllegalStateException: Invalid to call at Uninitialized state」——
+     *  stop() 的 join 只等 1.5 秒，解码线程还在 dequeueInputBuffer 里时 releaseCodec 就把 codec 拆了，
+     *  之后的 queueInputBuffer/dequeueOutputBuffer 全落在已释放对象上。加锁后这个竞态消失。 */
+    private final Object codecLock = new Object();
 
     public H264Preview(Sink s) { this.sink = s; }
 
@@ -109,6 +114,7 @@ public class H264Preview {
     private int inSinceOut;
     private Runnable stallHandler;
     private int stallRecoveries;
+    private int decoderStateErrLogged;
 
     public void setStallHandler(Runnable r) { stallHandler = r; }
 
@@ -188,7 +194,18 @@ public class H264Preview {
                 drain(info);
                 maybeRecover();
             } catch (InterruptedException e) { break; }
-            catch (Throwable t) { log("解码异常: " + t); try { Thread.sleep(50); } catch (Exception e2) { } }
+            catch (Throwable t) {
+                // 8.136：这种 IllegalStateException 基本都是上面那个竞态的残留，自愈一次就够，别每帧刷一行
+                if (t instanceof IllegalStateException) {
+                    releaseCodec();
+                    sps = null; pps = null;
+                    queue.clear();
+                    if (decoderStateErrLogged++ < 3) log("解码器状态异常（已重建）: " + t.getMessage());
+                } else {
+                    log("解码异常: " + t);
+                }
+                try { Thread.sleep(50); } catch (Exception e2) { }
+            }
         }
     }
 
@@ -513,9 +530,14 @@ public class H264Preview {
             MediaFormat f = MediaFormat.createVideoFormat("video/avc", width, height);
             f.setByteBuffer("csd-0", ByteBuffer.wrap(sps));
             f.setByteBuffer("csd-1", ByteBuffer.wrap(pps));
-            codec = createSoftDecoder();
-            codec.configure(f, surface, null, 0);
-            codec.start();
+            synchronized (codecLock) {
+                if (!running) return false;
+                MediaCodec mc = createSoftDecoder();
+                if (mc == null) throw new IllegalStateException("软解不可用");
+                mc.configure(f, surface, null, 0);
+                mc.start();
+                codec = mc;
+            }
             log("解码器就绪 " + width + "x" + height);
             applyAspect();
             return true;
@@ -528,6 +550,13 @@ public class H264Preview {
     }
 
     private void queuePacket(byte[] pkt) throws Exception {
+        synchronized (codecLock) {
+            if (codec == null) return;
+            queuePacketLocked(pkt);
+        }
+    }
+
+    private void queuePacketLocked(byte[] pkt) throws Exception {
         int idx = codec.dequeueInputBuffer(8000);
         if (idx < 0) return;
         ByteBuffer in = codec.getInputBuffer(idx);
@@ -541,13 +570,15 @@ public class H264Preview {
     }
 
     private void drain(MediaCodec.BufferInfo info) {
-        if (codec == null) return;
-        int idx = codec.dequeueOutputBuffer(info, 0);
-        int guard = 0;
-        while (idx >= 0 && guard++ < 12) {
-            codec.releaseOutputBuffer(idx, true);
-            framesOut++;
-            idx = codec.dequeueOutputBuffer(info, 0);
+        synchronized (codecLock) {
+            if (codec == null) return;
+            int idx = codec.dequeueOutputBuffer(info, 0);
+            int guard = 0;
+            while (idx >= 0 && guard++ < 12) {
+                codec.releaseOutputBuffer(idx, true);
+                framesOut++;
+                idx = codec.dequeueOutputBuffer(info, 0);
+            }
         }
     }
 
@@ -577,8 +608,11 @@ public class H264Preview {
     private long lastFramesOut = -1, lastFramesIn = -1;
 
     private void releaseCodec() {
-        try { if (codec != null) { codec.stop(); codec.release(); } } catch (Throwable t) { }
-        codec = null;
+        synchronized (codecLock) {
+            MediaCodec mc = codec;
+            codec = null;             // 先摘引用，后面任何线程都拿不到它
+            if (mc != null) { try { mc.stop(); } catch (Throwable ignored) { } try { mc.release(); } catch (Throwable ignored) { } }
+        }
     }
 
     private void log(String s) { if (sink != null) sink.log(s); }

@@ -756,6 +756,8 @@ public final class Rig {
     public static volatile boolean roundSuccess = false; // 本轮是否出现成功迹象
     public static volatile int roundSessions = 0;      // 本轮已重连几次（仪表 2 秒静默断会一直刷这个）
     private volatile int rvsSessionNo = 0;
+    private long lastAcceptAt = 0, lastStormLogAt = 0;
+    private int rapidSessions = 0;
     private volatile boolean p2cSession = false;
     /** 8.83：0x20020 报给 CarWith 的画面尺寸不再写死 1280x720。
      *  原来这里是固定 1280x720，而 VIDEO_ENCODER_INIT 用的是仪表尺寸，两处打架 ——
@@ -1042,8 +1044,34 @@ public final class Rig {
                 pxcRvsSock = c;
                 rvsSocks.add(c);
                 P2p.noteDashAlive();
-                log.line("★★ [PXC反连] 仪表连入 " + c.getInetAddress().getHostAddress()
-                        + "（本轮第 " + (++rvsSessionNo) + " 次会话）");
+                // 8.136：连风暴抑制。12-02 22:49 那段是 2 秒 30 多次会话，日志被打爆、CPU 也白转。
+                // 只在本口连续快连（间隔 <700ms）达到 3 次后压 1.5 秒，慢下来自动恢复，不改任何握手内容。
+                long nowMs = System.currentTimeMillis();
+                long sincePrev = nowMs - lastAcceptAt;
+                lastAcceptAt = nowMs;
+                int no = ++rvsSessionNo;
+                boolean fast = sincePrev >= 0 && sincePrev < 700;
+                if (fast) rapidSessions++;
+                else {
+                    if (rapidSessions >= 3) log.line("· 连风暴停了（共 " + rapidSessions + " 次快连，之后恢复正常间隔）");
+                    rapidSessions = 0;
+                }
+                boolean storm = fast && rapidSessions >= 3;
+                new Thread(new Runnable() { @Override public void run() { pxcReverseSession(c); } }, "pxcrvs-sess").start();
+                if (!storm) {
+                    log.line("★★ [PXC反连] 仪表连入 " + c.getInetAddress().getHostAddress()
+                            + "（本轮第 " + no + " 次会话）");
+                } else {
+                    if (nowMs - lastStormLogAt > 5000) {
+                        lastStormLogAt = nowMs;
+                        log.line("· 连风暴：本口已连续 " + rapidSessions + " 次快连（间隔约 " + sincePrev
+                                + "ms），先压 1.5 秒再接；第 " + no + " 次起每 10 次才打一行");
+                    }
+                    if (no % 10 == 0) {
+                        log.line("★★ [PXC反连] 仪表连入（风暴中第 " + no + " 次会话）");
+                    }
+                    try { Thread.sleep(1500); } catch (Throwable ignored) { }
+                }
                 new Thread(new Runnable() { @Override public void run() { pxcReverseSession(c); } }, "pxcrvs-sess").start();
             }
         } catch (Throwable t) {

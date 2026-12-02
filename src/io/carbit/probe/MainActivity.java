@@ -4306,8 +4306,27 @@ public class MainActivity extends Activity implements Net.Log {
         } catch (Throwable ignored) { }
     }
 
+    /** 8.136：上一条日志的时刻（用 elapsedRealtime，不受对时/改时间影响） */
+    private static long lastLineElapsed = 0;
+
+    /**
+     * 8.136：冻结取证。12-02 22:46:46 → 22:47:54 之间有 67 秒一行日志都没有，最后被当成"取流死了"全量重连，
+     * 之后车机连风暴、屏幕一闪而过。真相是主进程被系统冻住了，不是仪表也不是协议。
+     * 这里只要相邻两行日志的间隔 ≥5 秒就往日志里插一行，把这件事直接摆在脸上。
+     */
     @Override
     public void line(final String s) {
+        long nowEl = android.os.SystemClock.elapsedRealtime();
+        long prevEl = lastLineElapsed;
+        lastLineElapsed = nowEl;
+        if (prevEl > 0 && nowEl - prevEl >= 5000) {
+            emit("⏱ 距上一条日志跳了 " + ((nowEl - prevEl) / 1000)
+                    + " 秒 —— 这段时间本进程被系统冻结/掐了调度（不是仪表断线，别按仪表问题排查）");
+        }
+        emit(s);
+    }
+
+    private void emit(final String s) {
         try { android.util.Log.i("CarbitProbe", s); } catch (Throwable ignored) { }
         try {
             String st;
