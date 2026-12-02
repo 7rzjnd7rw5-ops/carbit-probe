@@ -620,6 +620,23 @@ public class MainActivity extends Activity implements Net.Log {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         pvLp.topMargin = dp(6);
         pvLp.bottomMargin = dp(6);
+        // 8.134：右上角「校准」小胶囊。触控偏一点的车/机型，用两根比例 + 两根偏移调准，存本机长期生效。
+        TextView pvCalChip = new TextView(this);
+        pvCalChip.setText("校准");
+        pvCalChip.setTextSize(10);
+        pvCalChip.setTextColor(0xFFCFE7FF);
+        pvCalChip.setPadding(dp(8), dp(4), dp(8), dp(4));
+        pvCalChip.setBackground(roundBg(0xCC16212E, 10, 0xFF3A4E63));
+        pvCalChip.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openTouchCalDialog(); }
+        });
+        FrameLayout.LayoutParams calLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        calLp.gravity = Gravity.TOP | Gravity.END;
+        calLp.topMargin = dp(6);
+        calLp.rightMargin = dp(6);
+        pvWrap.addView(pvCalChip, calLp);
+
         // 预览即车机屏：手指在预览上滑动 = 给车机发触控（仪表本身没有触屏）
         pvWrap.setOnTouchListener(new View.OnTouchListener() {
             @Override public boolean onTouch(View v, MotionEvent e) {
@@ -629,6 +646,7 @@ public class MainActivity extends Activity implements Net.Log {
                 if (e.getActionMasked() == MotionEvent.ACTION_DOWN) syncPreviewRatio();
                 int[] pt = FakeHu.mapToVideo(e.getX(), e.getY(),
                         v.getWidth(), v.getHeight(), touchW(), touchH());
+                applyCal(pt);
                 // 无障碍已开启 → 走系统级注入（能打进系统输入法窗口，键盘字母才点得动）；
                 // 没开 → 退回老路（CarLife 触控通道，只能打进 CarWith 自己的窗口）。
                 if (TouchBridgeService.ready()) {
@@ -2876,6 +2894,49 @@ public class MainActivity extends Activity implements Net.Log {
     private TextView pvModeBadge, pvTapChip, pvToneChipRef, pvOutChip;
     private LinearLayout chipRow;
     private int touchMode;   // 0=按下+移动+抬(40/90ms) 1=快(按下+抬 同一拍) 2=慢(按下,150ms,抬) 3=只发按下
+
+    // ── 8.134：触控微调（通用解）──
+    // 预览框 → 画面坐标的换算本身是「等比 + 居中留边」，只要视频尺寸准就不会偏。
+    // 但 CarLife 到底按哪个空间解释 9340 的触控点，是它自己的事，各机型/各版本会差一点点，
+    // 表现为"能点，但点右边偏右、越靠边越偏"。既不能写死某个机型，也不能靠猜，
+    // 就给一组可调的 比例/偏移（存在本机，默认 1.000 / 0.0% = 完全等于原行为），一次调好以后一直用。
+    private float calKx = 1f, calKy = 1f, calOx = 0f, calOy = 0f;
+    private boolean calLoaded;
+
+    private void loadCal() {
+        if (calLoaded) return;
+        calLoaded = true;
+        try {
+            android.content.SharedPreferences p = getSharedPreferences("rig", MODE_PRIVATE);
+            calKx = p.getInt("calKx", 1000) / 1000f;
+            calKy = p.getInt("calKy", 1000) / 1000f;
+            calOx = p.getInt("calOx", 0) / 1000f;
+            calOy = p.getInt("calOy", 0) / 1000f;
+        } catch (Throwable ignored) { }
+    }
+
+    private void saveCal() {
+        try {
+            getSharedPreferences("rig", MODE_PRIVATE).edit()
+                    .putInt("calKx", Math.round(calKx * 1000))
+                    .putInt("calKy", Math.round(calKy * 1000))
+                    .putInt("calOx", Math.round(calOx * 1000))
+                    .putInt("calOy", Math.round(calOy * 1000))
+                    .apply();
+        } catch (Throwable ignored) { }
+    }
+
+    /** 把画面坐标按微调参数再算一遍：x' = x*kx + ox*W，y' = y*ky + oy*H。默认参数下结果与输入完全相同。 */
+    private void applyCal(int[] pt) {
+        loadCal();
+        if (calKx == 1f && calKy == 1f && calOx == 0f && calOy == 0f) return;
+        int w = touchW(), h = touchH();
+        int x = Math.round(pt[0] * calKx + calOx * w);
+        int y = Math.round(pt[1] * calKy + calOy * h);
+        pt[0] = x < 0 ? 0 : (x > w - 1 ? w - 1 : x);
+        pt[1] = y < 0 ? 0 : (y > h - 1 ? h - 1 : y);
+    }
+
     private long touchDownAt;
     // 拖动（滑动手势）：DOWN 只在真正判定为拖动时才补发，起点/当前点分开送
     private boolean dragging;
@@ -2957,6 +3018,93 @@ public class MainActivity extends Activity implements Net.Log {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
     }
 
+    /** 8.134：把当前微调参数写成一行文字，给校准对话框实时显示。 */
+    private void calRefresh(TextView tv) {
+        if (tv == null) return;
+        int pw = pvWrapBox == null ? 0 : pvWrapBox.getWidth();
+        int ph = pvWrapBox == null ? 0 : pvWrapBox.getHeight();
+        tv.setText("x′ = x×" + String.format(java.util.Locale.US, "%.3f", calKx)
+                + String.format(java.util.Locale.US, " %+.1f", calOx * 100) + "%W\n"
+                + "y′ = y×" + String.format(java.util.Locale.US, "%.3f", calKy)
+                + String.format(java.util.Locale.US, " %+.1f", calOy * 100) + "%H\n"
+                + "画面 " + touchW() + "x" + touchH() + "　预览 " + pw + "x" + ph
+                + "\n（默认 1.000 / +0.0% = 不动。调到两头还偏，说明是 CarLife 换了坐标空间，"
+                + "把日志里「点 画面(…) 屏 …」那行发我）");
+    }
+
+    /** 8.134：触控校准。四根滑杆：X/Y 各自的比例和偏移，改完立刻生效并存本机。 */
+    private void openTouchCalDialog() {
+        loadCal();
+        final LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(4), dp(18), dp(4));
+
+        final TextView tv = new TextView(this);
+        tv.setTextSize(11);
+        tv.setTextColor(0xFF9FD3C0);
+        box.addView(tv);
+
+        final int[] mins = {900, -100, 900, -100};
+        final int[] maxs = {1100, 100, 1100, 100};
+        final String[] names = {"X 比例（‰，1000=不动）", "X 偏移（‰ 画面宽，往右为正）",
+                "Y 比例（‰，1000=不动）", "Y 偏移（‰ 画面高，往下为正）"};
+        final int[] init = {Math.round(calKx * 1000), Math.round(calOx * 1000),
+                Math.round(calKy * 1000), Math.round(calOy * 1000)};
+        for (int i = 0; i < 4; i++) {
+            TextView lab = new TextView(this);
+            lab.setTextSize(11);
+            lab.setTextColor(0xFF8FA3B8);
+            lab.setText(names[i]);
+            lab.setPadding(0, dp(6), 0, 0);
+            box.addView(lab);
+            android.widget.SeekBar sb = new android.widget.SeekBar(this);
+            sb.setMax(maxs[i] - mins[i]);
+            sb.setProgress(init[i] - mins[i]);
+            final int idx = i;
+            sb.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(android.widget.SeekBar s, int p, boolean fromUser) {
+                    int v = mins[idx] + p;
+                    if (idx == 0) calKx = v / 1000f;
+                    else if (idx == 1) calOx = v / 1000f;
+                    else if (idx == 2) calKy = v / 1000f;
+                    else calOy = v / 1000f;
+                    saveCal();
+                    calRefresh(tv);
+                }
+                @Override public void onStartTrackingTouch(android.widget.SeekBar s) { }
+                @Override public void onStopTrackingTouch(android.widget.SeekBar s) {
+                    line("· 触控校准 kx=" + String.format(java.util.Locale.US, "%.3f", calKx)
+                            + " ky=" + String.format(java.util.Locale.US, "%.3f", calKy)
+                            + " ox=" + String.format(java.util.Locale.US, "%+.1f", calOx * 100) + "%"
+                            + " oy=" + String.format(java.util.Locale.US, "%+.1f", calOy * 100) + "%");
+                }
+            });
+            box.addView(sb);
+        }
+        calRefresh(tv);
+
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("触控校准（点偏了才动）")
+                .setView(scrollWrap(box))
+                .setPositiveButton("好", null)
+                .setNeutralButton("复位 1.000/+0.0%", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface d, int w) {
+                        calKx = calKy = 1f; calOx = calOy = 0f;
+                        saveCal();
+                        line("· 触控校准已复位（1.000 / +0.0%）");
+                    }
+                })
+                .show();
+    }
+
+    /** 对话框内容偶尔比屏幕高，包一层滚动，避免小屏上「好」被顶出去。 */
+    private View scrollWrap(View v) {
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(v, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return sv;
+    }
+
     private void markTouch(int vx, int vy) {
         try {
             if (pvDot == null || pvDot.getParent() == null) return;
@@ -2965,8 +3113,11 @@ public class MainActivity extends Activity implements Net.Log {
             if (w <= 0) return;
             pvDot.setVisibility(View.VISIBLE);
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) pvDot.getLayoutParams();
-            lp.leftMargin = Math.max(0, vx * w / FakeHu.targetW - dp(7));
-            lp.topMargin = Math.max(0, vy * h / FakeHu.targetH - dp(7));
+            // 8.134：落点圈以前按仪表声明的尺寸（800x480/1024x608）换算，而触摸用的是实际出流尺寸
+            // （比如 1024x384），两边不一致时这个红点本身就画偏了——拿它当"漂不漂"的参照会误导。
+            int vw = Math.max(1, touchW()), vh = Math.max(1, touchH());
+            lp.leftMargin = Math.max(0, vx * w / vw - dp(7));
+            lp.topMargin = Math.max(0, vy * h / vh - dp(7));
             pvDot.setLayoutParams(lp);
             pvDot.removeCallbacks(dotHide);
             pvDot.postDelayed(dotHide, 900);
