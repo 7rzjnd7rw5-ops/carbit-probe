@@ -3435,8 +3435,11 @@ public class MainActivity extends Activity implements Net.Log {
         dashWifiRetriedNoBssid = false;
         line("· 码参数：auth=" + auth + "  action=" + action + "  mac=" + qrMac
                 + "  " + (fiveG ? "5GHz 热点" : "2.4G 热点"));
-        final boolean hotspotFirst = hasMac && ("WPA2".equalsIgnoreCase(auth) || fiveG);
-        hotspotTried = hotspotFirst;   // 已经是"热点优先"，P2P 那边失败后别再回头连热点
+        // 8.128：恢复 P2P 优先。8.127 让"带 mac 的码"先连热点，P2P 扫描整段不出现，
+        // 现场看着就像"Wi-Fi Direct 扫描被删了"。码之间的差异只留在"热点兜底怎么连"上。
+        final boolean hotspotFirst = false;
+        hotspotTried = false;
+        if (hasMac) line("· 热点兜底时会用码里的 MAC 锁 BSSID；P2P 仍然优先");
         if (hotspotFirst) {
             line("扫码完成 → 策略：先连热点「" + ssid + "」（BSSID 锁定）→ 不通再走 Wi‑Fi Direct");
             ui.postDelayed(new Runnable() {
