@@ -76,9 +76,9 @@ public final class VendorBootstrap {
             Uri.parse("content://com.vivo.car.networking.screen/is_display_agreed");
 
     private static final String PKG_HONOR = "com.hihonor.auto";
+    /** 8.101：按 CarMode 1.0.5 反编译的公开入口重排（carlifeplus.* 那两个不是它的对外入口）。 */
     private static final String[] CLS_HONOR = {
-            "com.hihonor.auto.carlifeplus.connect.wlan.WlanGuideActivity",
-            "com.hihonor.auto.carlifeplus.settings.CarLifeConnectDescActivity",
+            "com.hihonor.auto.settings.ManagerActivity",
             "com.hihonor.auto.SupportCarListActivity"
     };
 

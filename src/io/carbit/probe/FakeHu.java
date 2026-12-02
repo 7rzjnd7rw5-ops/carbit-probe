@@ -334,11 +334,15 @@ public class FakeHu {
             Thread.sleep(800);
 
             log("等待 Cmd 7240 监听 …");
-            cmd = connectWithRetry(P_CMD, 45, 150);
-            if (cmd == null) {
-                // 8.66：第一次没等到，再拉一次 CarWith 再等一轮，别一口气干等两分钟
-                log("· 7240 第一轮没等到（约 25 秒），再拉一次 " + sourceName(SOURCE) + " 继续等");
-                pullUp();
+            // 8.101：按 CarMode 的做法，没连上就"边重试边重拉"——OPPO/vivo 的 Car+ 常常是
+            // 被我方拉起后自己退到后台，只有反复把它带回前台才会去连 7240。6 秒节流在 pullUp 里。
+            cmd = null;
+            for (int round = 1; round <= 4 && cmd == null; round++) {
+                if (round > 1) {
+                    log("· 7240 第 " + (round - 1) + " 轮没等到，重拉 " + sourceName(SOURCE) + " 再试（第 " + round + " 轮）");
+                    pullUp();
+                    Thread.sleep(600);
+                }
                 cmd = connectWithRetry(P_CMD, 45, 150);
             }
             if (cmd == null) {
@@ -433,7 +437,9 @@ public class FakeHu {
      * 以前只有一张"小米优先"的候选表，不管你手机上装的是谁的，一律先试 CarWith，
      * 选错了就得靠 ActivityNotFound 一个个撞。现在按目标直接取对应那家的入口，不再乱试。
      */
-    public static final int SRC_AUTO = 0, SRC_MI = 1, SRC_BAIDU = 2, SRC_VIVO = 3, SRC_OPPO = 4;
+    public static final int SRC_AUTO = 0, SRC_MI = 1, SRC_BAIDU = 2, SRC_VIVO = 3, SRC_OPPO = 4, SRC_HONOR = 5;
+    /** 8.101：chip 循环上界，避免每加一家都要改两处。 */
+    public static final int SRC_LAST = SRC_HONOR;
     public static volatile int SOURCE = SRC_AUTO;
 
     public static String sourceName(int s) {
@@ -442,21 +448,32 @@ public class FakeHu {
             case SRC_BAIDU: return "百度 CarLife+";
             case SRC_VIVO: return "vivo 智能车载";
             case SRC_OPPO: return "OPPO Car+";
+            case SRC_HONOR: return "荣耀车联";
             default: return "自动（装载哪个诱骗哪个）";
         }
     }
 
     /** 每家手机端车机的入口组件（包名/Activity），按优先级排。 */
+    /**
+     * 8.101：按 CarMode 1.0.5 反编译出来的真实入口重排。
+     *  - OPPO：com.oplus.ocar / com.oplus.ocar.CarlifeActivity（不是 ocs.carlink）
+     *  - vivo：插件包 com.baidu.carlife.vivo 直起（from_type=3、mix_manual=true），失败再走原厂 WLAN 向导
+     *  - 荣耀：com.hihonor.auto / settings.ManagerActivity 或 SupportCarListActivity（不是 carlifeplus.*）
+     */
     private static final String[][][] SOURCE_CANDIDATES = {
-            // 0 自动：全都试（顺序 = 小米 → 百度 → vivo → OPPO）
+            // 0 自动：全都试（顺序 = 小米 → 百度 → vivo → OPPO → 荣耀）
             {
                     {"com.miui.carlink", "com.miui.carlink.castfwk.usb.CarlifeAdbActivity"},
                     {"com.baidu.carlife", "com.baidu.carlife.CarlifeActivity"},
                     {"com.baidu.carlife", "com.baidu.che.codriver.ui.MainActivity"},
+                    {"com.baidu.carlife.vivo", "com.baidu.carlife.CarlifeActivity"},
+                    {"com.vivo.carlauncher", "com.vivo.connectguide.activity.connect.CarLifeWlanConnectActivity"},
                     {"com.vivo.car.networking", "com.vivo.car.networking.ui.MainActivity"},
-                    {"com.vivo.carlink", "com.vivo.carlink.ui.MainActivity"},
-                    {"com.oplus.ocs.carlink", "com.oplus.ocs.carlink.ui.MainActivity"},
-                    {"com.coloros.ocs.carlink", "com.coloros.ocs.carlink.ui.MainActivity"},
+                    {"com.oplus.ocar", "com.oplus.ocar.CarlifeActivity"},
+                    {"com.baidu.carlife.oppo", "com.baidu.carlife.CarlifeActivity"},
+                    {"com.hihonor.auto", "com.hihonor.auto.settings.ManagerActivity"},
+                    {"com.hihonor.auto", "com.hihonor.auto.SupportCarListActivity"},
+                    {"com.baidu.carlife.honor", "com.baidu.carlife.CarlifeActivity"},
             },
             // 1 小米 CarWith
             {
@@ -469,20 +486,27 @@ public class FakeHu {
                     {"com.baidu.carlife", "com.baidu.che.codriver.ui.MainActivity"},
                     {"com.baidu.carlife", ""},
             },
-            // 3 vivo 智能车载
+            // 3 vivo 智能车载：先直起插件，再退回原厂 WLAN 向导
             {
+                    {"com.baidu.carlife.vivo", "com.baidu.carlife.CarlifeActivity"},
+                    {"com.vivo.carlauncher", "com.vivo.connectguide.activity.connect.CarLifeWlanConnectActivity"},
                     {"com.vivo.car.networking", "com.vivo.car.networking.ui.MainActivity"},
-                    {"com.vivo.carlink", "com.vivo.carlink.ui.MainActivity"},
+                    {"com.vivo.carlauncher", ""},
                     {"com.vivo.car.networking", ""},
-                    {"com.vivo.carlink", ""},
             },
             // 4 OPPO Car+
             {
-                    {"com.oplus.ocs.carlink", "com.oplus.ocs.carlink.ui.MainActivity"},
-                    {"com.coloros.ocs.carlink", "com.coloros.ocs.carlink.ui.MainActivity"},
-                    {"com.oplus.ocs.carlink", ""},
-                    {"com.coloros.ocs.carlink", ""},
-                    {"com.heytap.carlink", ""},
+                    {"com.oplus.ocar", "com.oplus.ocar.CarlifeActivity"},
+                    {"com.baidu.carlife.oppo", "com.baidu.carlife.CarlifeActivity"},
+                    {"com.oplus.ocar", ""},
+                    {"com.baidu.carlife.oppo", ""},
+            },
+            // 5 荣耀车联
+            {
+                    {"com.hihonor.auto", "com.hihonor.auto.settings.ManagerActivity"},
+                    {"com.hihonor.auto", "com.hihonor.auto.SupportCarListActivity"},
+                    {"com.baidu.carlife.honor", "com.baidu.carlife.CarlifeActivity"},
+                    {"com.hihonor.auto", ""},
             },
     };
 
@@ -490,11 +514,13 @@ public class FakeHu {
     public static final String[][] CLIENT_PKGS = {
             {"com.miui.carlink", "小米 CarWith"},
             {"com.baidu.carlife", "百度 CarLife+"},
+            {"com.baidu.carlife.vivo", "vivo CarLife 插件"},
+            {"com.baidu.carlife.oppo", "OPPO CarLife 插件"},
+            {"com.baidu.carlife.honor", "荣耀 CarLife 插件"},
             {"com.vivo.car.networking", "vivo 智能车载"},
-            {"com.vivo.carlink", "vivo 车联"},
-            {"com.oplus.ocs.carlink", "OPPO Car+"},
-            {"com.coloros.ocs.carlink", "ColorOS Car+"},
-            {"com.heytap.carlink", "OPPO Car+ (heytap)"},
+            {"com.vivo.carlauncher", "vivo 车联向导"},
+            {"com.oplus.ocar", "OPPO Car+"},
+            {"com.hihonor.auto", "荣耀车联"},
     };
 
     public static boolean installed(Context c, String pkg) {
@@ -533,6 +559,9 @@ public class FakeHu {
         try { c.getSharedPreferences("carbit", 0).edit().putInt("hu_source", v).apply(); } catch (Throwable ignored) { }
     }
 
+    private long lastPullAt;
+    private String lastPullPkg = "";
+
     private void pullUp() {
         String[][] list = candidates();
         String have = detectClients(ctx);
@@ -548,20 +577,36 @@ public class FakeHu {
                     + "百度 CarLife+ / 小米 CarWith / vivo 智能车载 / OPPO Car+");
             return;
         }
-        // 已经起了就不用再拉
+        // 8.101：进程在也可能没连 7240（Car+ 起完自己退后台），所以不 return，仍旧把它带回前台
         for (String[] c : list) {
             if (isRunningPkg(c[0])) {
-                log("· 手机端 " + c[0] + " 已在运行，不再拉起");
-                return;
+                log("· 手机端 " + c[0] + " 已在运行，仍把它带回前台再等它连 7240");
+                break;
             }
         }
         for (String[] c : list) {
             if (!installed(ctx, c[0])) continue;
             if (c[1] == null || c[1].isEmpty()) continue;
+            // 8.101：6 秒节流，同一家短时间不重复拉（对应 CarMode 第 2/8/25/60 次重试才重拉）
+            if (c[0].equals(lastPullPkg) && System.currentTimeMillis() - lastPullAt < 6000) {
+                log("· 6 秒内刚拉过 " + c[0] + "，先不重复拉，等它自己连 7240");
+                return;
+            }
             try {
                 Intent it = new Intent();
                 it.setComponent(new ComponentName(c[0], c[1]));
                 it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                // vivo：插件包直起要带上这两个 extra，否则它进的是普通首页而不是车机连接流程
+                if ("com.baidu.carlife.vivo".equals(c[0])) {
+                    it.putExtra("from_type", 3);
+                    it.putExtra("mix_manual", true);
+                }
+                // vivo 原厂 WLAN 向导要求显式 action
+                if ("com.vivo.carlauncher".equals(c[0])) {
+                    it.setAction("vivo.carlauncher.intent.action.CARLIFE_WLAN");
+                }
+                lastPullPkg = c[0];
+                lastPullAt = System.currentTimeMillis();
                 ctx.startActivity(it);
                 log("√ 已拉起 " + c[0] + "/" + c[1]);
                 checkSurvived(c[0]);

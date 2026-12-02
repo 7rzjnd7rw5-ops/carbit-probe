@@ -1084,7 +1084,11 @@ public class MainActivity extends Activity implements Net.Log {
         final LinearLayout srcRow = new LinearLayout(this);
         srcRow.setOrientation(LinearLayout.HORIZONTAL);
         final java.util.List<Button> srcChips = new java.util.ArrayList<Button>();
-        for (int i = 0; i <= FakeHu.SRC_OPPO; i++) {
+        // 8.101：加到荣耀后按钮变 6 个，横排放不下就改成可横向滚动
+        android.widget.HorizontalScrollView srcScroll = new android.widget.HorizontalScrollView(this);
+        srcScroll.setHorizontalScrollBarEnabled(false);
+        srcScroll.addView(srcRow);
+        for (int i = 0; i <= FakeHu.SRC_LAST; i++) {
             final int idx = i;
             Button chip = new Button(this);
             chip.setAllCaps(false);
@@ -1105,13 +1109,16 @@ public class MainActivity extends Activity implements Net.Log {
                     line("· 诱骗目标改为 " + FakeHu.sourceName(idx) + "，下次点按钮只拉它");
                 }
             });
-            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0,
-                    dp(34), 1f / (FakeHu.SRC_OPPO + 1));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
             clp.rightMargin = dp(3);
             srcRow.addView(chip, clp);
+            if (i == FakeHu.SOURCE) {
+                chip.setBackground(roundBg(0xFF1D3B57, 10, 0xFF3C7FB0));
+            }
             srcChips.add(chip);
         }
-        panel.addView(srcRow);
+        panel.addView(srcScroll);
 
         // 8.95：把"这台手机到底装了什么车机客户端"直接摆出来，省得点半天没反应
         final TextView instTip = new TextView(this);
