@@ -2093,6 +2093,11 @@ public class MainActivity extends Activity implements Net.Log {
     }
 
     private volatile boolean dashProbing;
+    /** 8.111：网关探测的真实结果。adoptDashNet 只按网段就认仪表，会把残留 P2P 组的假网关
+     *  当成仪表（13:33 / 13:40 那两轮：192.168.13.1 五个端口全死还不组网）。这里记下命中的端口。 */
+    private volatile int gwPortHit;
+    private volatile long gwPortHitAt;
+    private volatile String gwPortHost;
 
     /**
      * 8.64：网关自动认——不再只看 192.168.0./192.168.13. 两个写死的段，
@@ -2114,6 +2119,9 @@ public class MainActivity extends Activity implements Net.Log {
                     }
                     final String gw = Proto.gatewayOf(self);
                     final int port = probeDashPorts(gw);
+                    gwPortHit = port;
+                    gwPortHitAt = System.currentTimeMillis();
+                    gwPortHost = gw;
                     ui.post(new Runnable() { @Override public void run() {
                         if (port > 0) {
                             p2pReady = true;
@@ -2261,9 +2269,26 @@ public class MainActivity extends Activity implements Net.Log {
         if (gw == null) {
             String self = dashLocalIp();
             if (self == null) return false;
-            gw = Proto.gatewayForSelf(self);
-            if (gw == null) return false;
-            line("· 本机已在仪表网段（" + self + "）→ 直接连 " + gw + "，不做组网");
+            String guess = Proto.gatewayForSelf(self);
+            if (guess == null) return false;
+            // 8.111：网段对不代表网关就是仪表。必须以"端口真的通"为准，
+            // 否则遇到残留 P2P 组（192.168.13.x 但组主早没了）会一直连一个死地址、还不去组网。
+            // 还没探测过就先同步探一次（只有第一次开投时才花这 1~3 秒）
+            if (gwPortHitAt == 0) {
+                int p = probeDashPorts(guess);
+                gwPortHit = p; gwPortHitAt = System.currentTimeMillis(); gwPortHost = guess;
+                line("· 起投前先验网关 " + guess + "：" + (p > 0 ? "端口 " + p + " 通" : "5 个端口全不通"));
+            }
+            boolean verified = gwPortHit > 0 && guess.equals(gwPortHost)
+                    && System.currentTimeMillis() - gwPortHitAt < 60000;
+            if (!verified) {
+                line("· 本机在 " + self + "（网关 " + guess + "），但 " + Proto.DASH_PROBE_PORTS.length
+                        + " 个仪表端口全不通 → 不认这个网段，改走 Wi‑Fi Direct 组网（残留组会被拆掉）");
+                return false;
+            }
+            gw = guess;
+            line("· 本机已在仪表网段（" + self + "），网关 " + gw + " 端口 " + gwPortHit
+                    + " 通 → 直接连，不做组网");
         } else {
             line("· 车型手动选定「" + GEN_NAMES[dashGen] + "」→ 直接连 " + gw);
         }

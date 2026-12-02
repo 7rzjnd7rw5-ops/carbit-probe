@@ -128,7 +128,17 @@ public class P2p {
                         // 组主地址不能写死：本机当 GO 时组主就是本机（192.168.49.1 那侧），
                         // 只有 CLIENT 时连的才是对方。这里如实回，别把 192.168.13.1 当成永远对。
                         String go = grp.isGroupOwner() ? "本机(GO)" : "组主(对端)";
-                        if (!connectedOnce) {
+                        // 8.111：已有组不等于组是活的。13:33/13:40 就是复用一个残留组，
+                        // 组主 192.168.13.1 五个仪表端口全死，还一路走到黑。
+                        // 先探一下组主端口，全不通就拆组重连。
+                        boolean alive = Net.portOpen(goIpGuess(), 10930, 500)
+                                || Net.portOpen(goIpGuess(), 10920, 500)
+                                || Net.portOpen(goIpGuess(), 10710, 500);
+                        if (!alive) {
+                            cbo.log("已有组 " + grp.getNetworkName() + "，但组主 " + goIpGuess()
+                                    + " 的 10930/10920/10710 全不通 → 是残留组，拆掉重连");
+                            try { mgr.removeGroup(ch, null); } catch (Throwable ignored) { }
+                        } else if (!connectedOnce) {
                             connectedOnce = true;
                             cbo.log("检测到已有 P2P 组：" + grp.getNetworkName()
                                     + (grp.isGroupOwner() ? "（本机=GO）" : "（本机=CLIENT）") + "，直接复用，不重新连");
