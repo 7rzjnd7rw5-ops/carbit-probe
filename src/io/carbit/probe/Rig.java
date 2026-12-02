@@ -1409,6 +1409,22 @@ public final class Rig {
                     pxcInfoSent = true;
                     log.line("[PXC反连] 0x10011 全文: " + new String(info, java.nio.charset.StandardCharsets.UTF_8));
                     log.line("[PXC反连] 连接已建立并保持，等仪表自己开 RV 通道（0x40000 → MIRROR_START 0x30020）");
+                    // 8.106：12:14 那轮车机 37 次会话全是「CONNECT → 0x10010 → 0x10690 → 关 socket」，
+                    // 每次不到 300ms，2.5 秒的 0x20020 保活计时器永远轮不到（整轮一条 0x20020 都没发出去）。
+                    // 改成回完手机信息立刻同步发 APPSTATUS + JUMP_TO_CAR_PAGE，抢在它关 socket 之前把投屏意图递过去。
+                    try {
+                        sendPxc(out, 0x00020020, appStatusJson().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        log.line("[PXC反连] 0x10011 后立刻补发 0x20020 APPSTATUS(" + FakeHu.targetW + "x"
+                                + FakeHu.targetH + ")");
+                    } catch (Throwable t) {
+                        log.line("[PXC反连] 立刻补发 0x20020 失败 " + t);
+                    }
+                    try {
+                        sendPxc(out, 0x00020480, "{\"page\":1}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        log.line("[PXC反连] 0x10011 后立刻补发 0x20480 JUMP_TO_CAR_PAGE page=1（逼车机切投屏页）");
+                    } catch (Throwable t) {
+                        log.line("[PXC反连] 立刻补发 0x20480 失败 " + t);
+                    }
                     // 8.51：18:12 那三次重连全都止步在 0x10011 —— 仪表没再发 0x20000，我们也就一直没发过 APPSTATUS。
                     // 官方大概率是不等对方、回完手机信息就把前台状态推过去。这里补一刀：800ms 内没等到 0x20000 就主动发。
                     final Socket cs = c;
@@ -1422,6 +1438,14 @@ public final class Rig {
                             log.line("[PXC反连] 0x10011 之后 800ms 没等到 0x20000 → 主动补发 0x20020 APPSTATUS");
                         } catch (Throwable t) { }
                     } }, "pxc-appstatus").start();
+                } else if (cmd == 0x00010690) {
+                    // 8.106：车机问 USB/WiFi 速率（{"usbSpeed":0,"wifiSpeed":0}）。原来落到“未登记命令”回空包，
+                    // 12:14 那轮 37 次会话全停在 CONNECT → 0x10010 → 0x10690 → 关，空应答很可能被它当成“手机没答复”。
+                    String usb = grab(body, "usbSpeed"), wifi = grab(body, "wifiSpeed");
+                    String js = "{\"usbSpeed\":" + ("?".equals(usb) ? "0" : usb)
+                            + ",\"wifiSpeed\":" + ("?".equals(wifi) ? "0" : wifi) + "}";
+                    sendPxc(out, 0x00010691, js.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    log.line("[PXC反连] 0x10690 USB/WiFi 速率 → 已回 0x10691 " + js);
                 } else if (cmd == 0x00030021) {
                     // 8.105：仪表认了我们主动发的 0x30020 MIRROR_START
                     mirrorStartAck = true;
