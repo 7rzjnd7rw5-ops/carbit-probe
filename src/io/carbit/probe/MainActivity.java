@@ -3440,6 +3440,18 @@ public class MainActivity extends Activity implements Net.Log {
         final boolean hotspotFirst = false;
         hotspotTried = false;
         if (hasMac) line("· 热点兜底时会用码里的 MAC 锁 BSSID；P2P 仍然优先");
+        // 8.129：码内自洽校验 —— 厂商用 MAC 末四位当 SSID 后缀（13d1/b98c 都对得上），
+        // 不一致说明这张码贴错车或者扫串了。
+        if (hasMac) {
+            String s4 = ssid.length() >= 4 ? ssid.substring(ssid.length() - 4) : ssid;
+            String digits = qrMac.replace(":", "").replace("-", "").replace("%3A", "").toLowerCase();
+            String m4 = digits.length() >= 4 ? digits.substring(digits.length() - 4) : digits;
+            if (s4.equalsIgnoreCase(m4)) {
+                line("· 校验通过：SSID 末四位 " + s4 + " = mac 末四位 " + m4 + "，这张码和这台车对得上");
+            } else {
+                line("！注意：SSID 末四位 " + s4 + " 与 mac 末四位 " + m4 + " 不一致，码可能贴错车 / 扫串了");
+            }
+        }
         if (hotspotFirst) {
             line("扫码完成 → 策略：先连热点「" + ssid + "」（BSSID 锁定）→ 不通再走 Wi‑Fi Direct");
             ui.postDelayed(new Runnable() {

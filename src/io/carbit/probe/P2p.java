@@ -179,6 +179,8 @@ public class P2p {
             private boolean connecting = false;
             private boolean done = false;
             private boolean noPeerHinted = false;
+            private int emptyScans = 0;
+            private long scanStartMs = 0;
 
             @Override public void onReceive(Context c, final Intent i) {
                 try { handle(c, i); } catch (Throwable t) { cbo.log("p2p 回调异常: " + t); }
@@ -211,6 +213,16 @@ public class P2p {
                             }
                             cbo.log("P2P 设备: " + (names.length() == 0 ? "（空）" : names));
                             if (pick == null) {
+                                // 8.129：扫不到目标时别无限等。3 次空扫且已过 8 秒 → 主动认输，
+                                // 让上层退到"连仪表热点"这条路（250GT 有些车只广播热点，根本不进 P2P）。
+                                if (scanStartMs == 0) scanStartMs = System.currentTimeMillis();
+                                emptyScans++;
+                                long el = System.currentTimeMillis() - scanStartMs;
+                                if (emptyScans >= 3 && el >= 8000) {
+                                    cbo.done(false, "连扫 " + emptyScans + " 次没发现仪表（" + (el / 1000)
+                                            + "s）—— 这台车可能只广播热点、不在 P2P 里");
+                                    return;
+                                }
                                 if (!noPeerHinted) {
                                     noPeerHinted = true;
                                     cbo.log("没找到像仪表的目标，继续扫…（仪表没在广播 P2P：去仪表上重新进一次投屏/互联页，或熄火重启仪表）");
