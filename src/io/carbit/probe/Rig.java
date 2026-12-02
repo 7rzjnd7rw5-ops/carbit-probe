@@ -59,14 +59,6 @@ public final class Rig {
     private static volatile H264Encoder rvEnc;
     private static volatile boolean rvArmed;
 
-    /** 8.105：荣耀 PTP-AN10 实测 RV 通道只活 9.8–10.3 秒就被对端 RST（Software caused connection abort），
-     *  与小米 CarWith 那个 MSG_CASTCONTROLLER_CAST_FAILURE delayMillis:10000 同值，判为车机/插件侧 10 秒看门狗。
-     *  两条对策同时挂上、按仪表是否回 0x30021 自动切换：
-     *    ① 开流后主动发 0x30020 MIRROR_START，仪表认（回 0x30021）就按 3 秒保活；
-     *    ② 不认就退回纯 0x20020 APPSTATUS，2.5 秒一次硬顶 10 秒窗口。 */
-    private static volatile boolean pxcInfoSent;      // 0x10011 已发：这之后才允许周期发 0x20020
-    private static volatile boolean mirrorStartAck;   // 仪表回了 0x30021，认手机主动发的 0x30020
-
     /** 仪表已开流（供 FakeHu 决定是否暂停本地预览解码）。 */
     public static boolean rvArmedFlag() { return rvArmed; }
     private static int rvW = 1024, rvH = 608, rvBitrate = 4194304;
@@ -1001,37 +993,6 @@ public final class Rig {
                                     log.line("   [10921] 已回 RLY_RV_DATA_START(0x0071)，等它连 10920 发 0x0072 拉帧");
                                     Runnable r = onArmed;
                                     if (r != null) { try { r.run(); } catch (Throwable t) { log.line("   armed 钩子异常 " + t); } }
-                                    // 8.105 对策①：荣耀这台仪表从没发过 0x30020，PXC 上也就一直没“镜像开始”的确认，
-                                    // 10 秒后它把 10921/10920 一起 RST。这里开流后主动补一条 MIRROR_START（带真实尺寸），
-                                    // 3 秒内看它回不回 0x30021；不回就判它不吃主动发，退回纯 0x20020 保活（对策②）。
-                                    new Thread(new Runnable() { @Override public void run() {
-                                        try { Thread.sleep(600); } catch (Throwable ignored) { }
-                                        if (!running) return;
-                                        Socket px = pxcRvsSock;
-                                        if (px == null || px.isClosed()) {
-                                            log.line("   [10921] 开流后 PXC 会话不在，跳过主动 0x30020");
-                                            return;
-                                        }
-                                        try {
-                                            byte[] b = new byte[8];
-                                            le32(b, 0, FakeHu.targetW);
-                                            le32(b, 4, 0);
-                                            sendPxc(px.getOutputStream(), 0x00030020, b);
-                                            log.line("   [10921] 开流后主动试发 0x30020 MIRROR_START("
-                                                    + FakeHu.targetW + "x" + FakeHu.targetH
-                                                    + ")，3 秒内看仪表回不回 0x30021");
-                                        } catch (Throwable t) {
-                                            log.line("   [10921] 主动 0x30020 发送失败 " + t);
-                                            return;
-                                        }
-                                        try { Thread.sleep(3000); } catch (Throwable ignored) { }
-                                        if (mirrorStartAck) {
-                                            log.line("   [10921] 对策①生效：仪表认主动 MIRROR_START，0x20020 保活 3 秒一次");
-                                        } else {
-                                            log.line("   [10921] 对策①未应答（无 0x30021）→ 自动切对策②："
-                                                    + "纯 0x20020 APPSTATUS 每 2.5 秒一次，硬顶 10 秒看门狗");
-                                        }
-                                    } }, "rv-mirrorstart").start();
                                     continue;
                                 }
                                 if (port == 10920 && cmd == 0x0072) {          // REQ_RV_DATA_NEXT：要一帧
@@ -1324,12 +1285,8 @@ public final class Rig {
                                 + " 次（会话已 " + ((now - t0) / 1000) + " 秒）");
                     }
                 }
-                // 镜像还活着就周期重报前台状态，车机状态机一般靠这个刷“投屏中”。
-                // 8.105：原来卡在 p2cSession（等仪表发 0x20000）——荣耀这台全程没发 0x20000，
-                // 于是这里一次都没跑过，只有 800ms 那条补发，10 秒后照样被掐。
-                // 现在只要 0x10011 发过就保活；仪表认了 0x30021 用 3 秒，不认就 2.5 秒硬顶。
-                long kaStatIv = mirrorStartAck ? 3000 : 2500;
-                if (alive && pxcInfoSent && now - lastStatus > kaStatIv) {
+                // 镜像还活着就每 3 秒重报一次前台状态，车机状态机一般靠这个刷“投屏中”
+                if (p2cSession && alive && now - lastStatus > 3000) {
                     sendPxc(out, 0x00020020, appStatusJson().getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     lastStatus = now;
                     kaStat++;
@@ -1406,25 +1363,8 @@ public final class Rig {
                     lastBeat = System.currentTimeMillis();
                     log.line("[PXC反连] 已回 0x10011 手机信息 JSON（" + info.length + "B） pubkey="
                             + rsaPubKey().length() + "B encHUID=" + rsaEncHuid().length() + "B");
-                    pxcInfoSent = true;
                     log.line("[PXC反连] 0x10011 全文: " + new String(info, java.nio.charset.StandardCharsets.UTF_8));
                     log.line("[PXC反连] 连接已建立并保持，等仪表自己开 RV 通道（0x40000 → MIRROR_START 0x30020）");
-                    // 8.106：12:14 那轮车机 37 次会话全是「CONNECT → 0x10010 → 0x10690 → 关 socket」，
-                    // 每次不到 300ms，2.5 秒的 0x20020 保活计时器永远轮不到（整轮一条 0x20020 都没发出去）。
-                    // 改成回完手机信息立刻同步发 APPSTATUS + JUMP_TO_CAR_PAGE，抢在它关 socket 之前把投屏意图递过去。
-                    try {
-                        sendPxc(out, 0x00020020, appStatusJson().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                        log.line("[PXC反连] 0x10011 后立刻补发 0x20020 APPSTATUS(" + FakeHu.targetW + "x"
-                                + FakeHu.targetH + ")");
-                    } catch (Throwable t) {
-                        log.line("[PXC反连] 立刻补发 0x20020 失败 " + t);
-                    }
-                    try {
-                        sendPxc(out, 0x00020480, "{\"page\":1}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                        log.line("[PXC反连] 0x10011 后立刻补发 0x20480 JUMP_TO_CAR_PAGE page=1（逼车机切投屏页）");
-                    } catch (Throwable t) {
-                        log.line("[PXC反连] 立刻补发 0x20480 失败 " + t);
-                    }
                     // 8.51：18:12 那三次重连全都止步在 0x10011 —— 仪表没再发 0x20000，我们也就一直没发过 APPSTATUS。
                     // 官方大概率是不等对方、回完手机信息就把前台状态推过去。这里补一刀：800ms 内没等到 0x20000 就主动发。
                     final Socket cs = c;
@@ -1438,18 +1378,6 @@ public final class Rig {
                             log.line("[PXC反连] 0x10011 之后 800ms 没等到 0x20000 → 主动补发 0x20020 APPSTATUS");
                         } catch (Throwable t) { }
                     } }, "pxc-appstatus").start();
-                } else if (cmd == 0x00010690) {
-                    // 8.106：车机问 USB/WiFi 速率（{"usbSpeed":0,"wifiSpeed":0}）。原来落到“未登记命令”回空包，
-                    // 12:14 那轮 37 次会话全停在 CONNECT → 0x10010 → 0x10690 → 关，空应答很可能被它当成“手机没答复”。
-                    String usb = grab(body, "usbSpeed"), wifi = grab(body, "wifiSpeed");
-                    String js = "{\"usbSpeed\":" + ("?".equals(usb) ? "0" : usb)
-                            + ",\"wifiSpeed\":" + ("?".equals(wifi) ? "0" : wifi) + "}";
-                    sendPxc(out, 0x00010691, js.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                    log.line("[PXC反连] 0x10690 USB/WiFi 速率 → 已回 0x10691 " + js);
-                } else if (cmd == 0x00030021) {
-                    // 8.105：仪表认了我们主动发的 0x30020 MIRROR_START
-                    mirrorStartAck = true;
-                    log.line("[PXC反连] 仪表回了 0x30021 → 认主动 MIRROR_START，保活改 3 秒一次");
                 } else if (cmd == 0x00030020) { // R2A_MIRROR_START
                     int w = body.length >= 4 ? le32(body, 0) : 0;
                     int ctl = body.length >= 8 ? le32(body, 4) : 0;
@@ -1509,6 +1437,15 @@ public final class Rig {
                                     + " 不含 PHONE_CONTROL_MIRROR）");
                         }
                     }
+                } else if (cmd == 0x00010690) {
+                    // 8.107：车机问链路速率（body {"usbSpeed":0,"wifiSpeed":0}）。8.104/8.105 都回空包，
+                    // 车机就在 CONNECT → 0x10010 → 0x10690 → 关 socket 里死循环，永远不开 0x20000 反向控制。
+                    // 这里按真实链路回：USB 没走就给 0，WiFi 给当前链路协商速率（Mbps）。
+                    int link = wifiLinkMbps();
+                    String js = "{\"usbSpeed\":0,\"wifiSpeed\":" + link + "}";
+                    sendPxc(out, 0x00010691, js.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    log.line("[PXC反连] 0x10690 链路速率查询（车机给的是 "
+                            + grab(body, "usbSpeed") + "/" + grab(body, "wifiSpeed") + "）→ 已回 0x10691 " + js);
                 } else if (cmd == 0x00030010) {
                     // R2A_AUTH_HUID：车机用我们的公钥加密一段数据发过来，我们用私钥解开再回 cmd+1。
                     // 解不开就等于身份不被承认，会直接吃 AUTH_FAIL。
@@ -1583,7 +1520,6 @@ public final class Rig {
             log.line("[PXC反连] 会话结束 " + t.getClass().getSimpleName() + (t.getMessage() == null ? "" : "：" + t.getMessage()));
         } finally {
             if (pxcRvsSock == c) pxcRvsSock = null;
-            pxcInfoSent = false;
             rvsSocks.remove(c);
             try { c.close(); } catch (Throwable t) { }
         }
@@ -1598,6 +1534,20 @@ public final class Rig {
             got += r;
         }
         return got;
+    }
+
+    /** 当前 WiFi 链路协商速率（Mbps）；拿不到就 0。给车机 0x10691 用。 */
+    private static int wifiLinkMbps() {
+        try {
+            android.app.Activity a = FakeHu.curActivity;
+            if (a == null) return 0;
+            android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager)
+                    a.getApplicationContext().getSystemService(android.content.Context.WIFI_SERVICE);
+            if (wm == null) return 0;
+            android.net.wifi.WifiInfo wi = wm.getConnectionInfo();
+            if (wi == null) return 0;
+            return wi.getLinkSpeed();      // Mbps，-1 表示未知
+        } catch (Throwable t) { return 0; }
     }
 
     /** 从 JSON 里粗取一个字符串/数字字段，不做完整解析 */
