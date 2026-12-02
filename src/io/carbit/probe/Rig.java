@@ -1608,9 +1608,12 @@ public final class Rig {
                         // ECP_C2P_QUERY_TIME：车机对时。应答体照 CarWith 的 process() 拼。
                         java.util.TimeZone tz = java.util.TimeZone.getDefault();
                         long nowMs = System.currentTimeMillis();
+                        // 8.125：这里原来把 currentTime 发成"原始 epoch"，仪表拿它当本地墙钟直接显示，
+                        // 结果比手机时间慢 8 小时（17:36 那轮仪表跳到 9:36）。仪表读的是 currentTime，
+                        // 所以 currentTime 必须是"已经加了时区偏移的墙钟毫秒"，time 也一并给同一个值。
                         long gmtMs = nowMs + tz.getOffset(nowMs);
                         String dt = new java.text.SimpleDateFormat("dd.MM.yyyy HH:mm:ss:SSS").format(new java.util.Date(nowMs));
-                        String tj = "{\"time\":" + gmtMs + ",\"currentTime\":" + nowMs
+                        String tj = "{\"time\":" + gmtMs + ",\"currentTime\":" + gmtMs
                                 + ",\"currentTimeZone\":\"" + tz.getID() + "\",\"dateTime\":\"" + dt + "\"}";
                         sendPxc(out, 0x00010451, tj.getBytes(java.nio.charset.StandardCharsets.UTF_8));
                         log.line("[PXC反连] 车机对时 → 已回 0x10451 " + tj);
