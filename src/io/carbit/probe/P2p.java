@@ -104,6 +104,24 @@ public class P2p {
 
     private static volatile boolean connectedOnce;
 
+    // 8.118：connectOnce 挂的「10 秒没回调就拆组」定时器。以前组网成功后没取消，
+    // 到点照样 removeGroup，把已经跑起来的投屏一把拆掉（15:39:02 那轮就是这么断的）。
+    private static volatile android.os.Handler p2pHandler;
+    private static volatile Runnable p2pPendingRetry;
+
+    static boolean groupAlreadyFormed() {
+        if (!connectedOnce) return true;              // 还没开始连，别让定时器拆组
+        return false;
+    }
+
+    /** 组网成功/放弃时调用：把还挂着的超时定时器摘掉，避免误拆已经成立的组。 */
+    private static void cancelPendingRetry() {
+        android.os.Handler h = p2pHandler;
+        Runnable r = p2pPendingRetry;
+        if (h != null && r != null) h.removeCallbacks(r);
+        p2pPendingRetry = null;
+    }
+
     public static void directConnect(final Context ctx, final Cb2 cb) {
         connectedOnce = false;
         // 一个回调只能生效一次：复用已有组和"连接成功"两条路径可能同时命中，重复 done(true) 会触发两遍开流
@@ -200,6 +218,8 @@ public class P2p {
                     WifiP2pInfo info = i.getParcelableExtra(WifiP2pManager.EXTRA_WIFI_P2P_INFO);
                     if (info == null || !info.groupFormed || done) return;
                     done = true;
+                    connectedOnce = true;          // 8.118：组已经成立，10 秒超时定时器必须作废
+                    cancelPendingRetry();
                     try { c.unregisterReceiver(this); } catch (Throwable ignored) { }
                     String go = info.groupOwnerAddress == null ? "null" : info.groupOwnerAddress.getHostAddress();
                     cbo.done(true, (info.isGroupOwner ? "本机=GO" : "本机=CLIENT") + "，组主地址 " + go);
@@ -249,6 +269,10 @@ public class P2p {
         final Runnable[] retry = new Runnable[1];
         retry[0] = new Runnable() {
             @Override public void run() {
+                if (connectedOnce) {                 // 8.118：组已经成了，这条定时器不该再动手
+                    cbo.log("· 超时定时器到点，但组网已成功 → 不动组");
+                    return;
+                }
                 if (tries[0] >= 3) {
                     cbo.log("连了 " + tries[0] + " 次都没有组网回调，放弃");
                     onGiveUp.run();
@@ -265,6 +289,8 @@ public class P2p {
         mgr.connect(ch, cfg, new WifiP2pManager.ActionListener() {
             @Override public void onSuccess() {
                 cbo.log("connect 已发出（第 " + tries[0] + " 次），等组网回调…");
+                p2pHandler = h;
+                p2pPendingRetry = retry[0];
                 h.postDelayed(retry[0], 10000);
             }
             @Override public void onFailure(int reason) {
