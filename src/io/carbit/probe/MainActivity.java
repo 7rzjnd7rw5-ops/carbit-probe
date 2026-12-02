@@ -1906,6 +1906,7 @@ public class MainActivity extends Activity implements Net.Log {
     private volatile android.net.ConnectivityManager dashCm;
     private volatile android.net.ConnectivityManager.NetworkCallback dashWifiCb;
     private volatile boolean wifiJoinBusy;
+    private volatile boolean hotspotTried;
     private volatile String dashSelfIp;
 
     private void releaseDashWifi() {
@@ -2071,9 +2072,14 @@ public class MainActivity extends Activity implements Net.Log {
                     if (directBtn != null) directBtn.setBusy(false, null);
                     boolean wanted = thenStart || directThenStart;
                     directThenStart = false;
-                    line("直连失败：" + msg + (wanted ? "（投屏已取消，可再点一次开始投屏重试）" : ""));
+                    line("直连失败：" + msg);
                     p2pReady = false;
                     setRun("✗ Wi‑Fi Direct 直连失败", C_BAD);
+                    if (wanted && !hotspotTried) {
+                        hotspotTried = true;
+                        line("· P2P 走不通 → 退一步连仪表热点（" + Proto.DASH_SSID + "）再试");
+                        joinDashHotspot(Proto.DASH_SSID, Proto.DASH_PWD, null);
+                    }
                     return;
                 }
                 line("组网成功：" + msg);
@@ -3333,11 +3339,9 @@ public class MainActivity extends Activity implements Net.Log {
             Toast.makeText(this, "已识别并复制密码 " + pwd + "，去连 " + ssid, Toast.LENGTH_LONG).show();
         } catch (Exception ignored) {
         }
-        line("扫码完成 → 先连仪表热点，端口通了直接开投；热点不通再走 Wi‑Fi Direct");
-        final String fSsid = ssid, fPwd = pwd;
-        ui.postDelayed(new Runnable() { @Override public void run() {
-            joinDashHotspot(fSsid, fPwd, new Runnable() { @Override public void run() { doDirect(true); } });
-        } }, 500);
+        line("扫码完成 → 自动接着走 Wi‑Fi Direct 直连（仪表当组主，12:26 那轮就是这么连上的）");
+        hotspotTried = false;
+        ui.postDelayed(new Runnable() { @Override public void run() { doDirect(true); } }, 500);
     }
 
     private static final String PREF_DASH = "dash_identity";

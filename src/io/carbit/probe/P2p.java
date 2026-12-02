@@ -189,12 +189,8 @@ public class P2p {
                             cfg.deviceAddress = pick.deviceAddress;
                             cfg.groupOwnerIntent = -1;
                             cfg.wps.setup = 0;   // PBC
-                            mgr.connect(ch, cfg, new WifiP2pManager.ActionListener() {
-                                @Override public void onSuccess() { cbo.log("connect 已发出，等组网回调…"); }
-                                @Override public void onFailure(int reason) {
-                                    connecting = false;
-                                    cbo.log("connect 失败 reason=" + reason + "(" + reasonText(reason) + ")");
-                                }
+                            connectWithRetry(mgr, ch, cfg, cbo, new Runnable() {
+                                @Override public void run() { connecting = false; }
                             });
                         }
                     });
@@ -216,6 +212,70 @@ public class P2p {
         f.addAction(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION);
         try { app.registerReceiver(rx, f); } catch (Throwable t) { cbo.done(false, "注册广播失败: " + t); return; }
 
+        // 8.113：先拆掉可能残留的旧组再搜。之前 13:40 / 13:45 两轮 connect 发出去后
+        // 一条回调都没有，最像的就是旧组还占着 p2p 口。
+        final Runnable[] startDiscover = new Runnable[1];
+        startDiscover[0] = new Runnable() {
+            @Override public void run() { reallyDiscover(mgr, ch, cbo, rx, app); }
+        };
+        try {
+            mgr.removeGroup(ch, new WifiP2pManager.ActionListener() {
+                @Override public void onSuccess() {
+                    cbo.log("已拆掉残留的旧 P2P 组，1.2 秒后重新搜索");
+                    new android.os.Handler(Looper.getMainLooper()).postDelayed(startDiscover[0], 1200);
+                }
+                @Override public void onFailure(int reason) {
+                    cbo.log("拆组：reason=" + reason + "(" + reasonText(reason) + ")（本来没有组时会这样，正常）");
+                    new android.os.Handler(Looper.getMainLooper()).postDelayed(startDiscover[0], 300);
+                }
+            });
+        } catch (Throwable t) {
+            cbo.log("拆组异常 " + t + "，直接搜");
+            startDiscover[0].run();
+        }
+    }
+
+    /** connect 后 10 秒内没有"组已形成"就拆组重连，最多 3 次。 */
+    private static void connectWithRetry(final WifiP2pManager mgr, final WifiP2pManager.Channel ch,
+                                        WifiP2pConfig cfg, final Cb2 cbo, final Runnable onGiveUp) {
+        final android.os.Handler h = new android.os.Handler(Looper.getMainLooper());
+        final int[] tries = {1};
+        connectOnce(mgr, ch, cfg, h, tries, cbo, onGiveUp);
+    }
+
+    private static void connectOnce(final WifiP2pManager mgr, final WifiP2pManager.Channel ch,
+                                    final WifiP2pConfig cfg, final android.os.Handler h,
+                                    final int[] tries, final Cb2 cbo, final Runnable onGiveUp) {
+        final Runnable[] retry = new Runnable[1];
+        retry[0] = new Runnable() {
+            @Override public void run() {
+                if (tries[0] >= 3) {
+                    cbo.log("连了 " + tries[0] + " 次都没有组网回调，放弃");
+                    onGiveUp.run();
+                    return;
+                }
+                tries[0]++;
+                cbo.log("connect 10 秒没回调，拆组重连第 " + tries[0] + " 次");
+                mgr.removeGroup(ch, null);
+                h.postDelayed(new Runnable() {
+                    @Override public void run() { connectOnce(mgr, ch, cfg, h, tries, cbo, onGiveUp); }
+                }, 1000);
+            }
+        };
+        mgr.connect(ch, cfg, new WifiP2pManager.ActionListener() {
+            @Override public void onSuccess() {
+                cbo.log("connect 已发出（第 " + tries[0] + " 次），等组网回调…");
+                h.postDelayed(retry[0], 10000);
+            }
+            @Override public void onFailure(int reason) {
+                cbo.log("connect 失败 reason=" + reason + "(" + reasonText(reason) + ")（第 " + tries[0] + " 次）");
+                h.postDelayed(retry[0], 1500);
+            }
+        });
+    }
+
+    private static void reallyDiscover(final WifiP2pManager mgr, final WifiP2pManager.Channel ch,
+                                      final Cb2 cbo, final BroadcastReceiver rx, final Context app) {
         mgr.discoverPeers(ch, new WifiP2pManager.ActionListener() {
             @Override public void onSuccess() { cbo.log("开始搜索 P2P 设备（约 10 秒）…"); }
             @Override public void onFailure(int reason) {
