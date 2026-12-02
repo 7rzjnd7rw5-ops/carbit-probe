@@ -82,6 +82,7 @@ public class MainActivity extends Activity implements Net.Log {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         appCtx = getApplicationContext();
+        FakeHu.curActivity = this;   // 8.104：拉起厂商车联时优先用 Activity 上下文
         // 每次启动都从 0（PCM 走通道、本机 AudioTrack 出声）开始，不记忆上次的切换，
         // 免得上一轮按成了 1（CarLife 静默）把后面每次上车都带成哑的。
         if (!hadCleanExit()) {
@@ -4146,6 +4147,7 @@ public class MainActivity extends Activity implements Net.Log {
 
     @Override
     protected void onDestroy() {
+        try { if (FakeHu.curActivity == this) FakeHu.curActivity = null; } catch (Throwable ignored) { }
         try { if (screenRx != null) unregisterReceiver(screenRx); } catch (Throwable ignored) { }
         screenRx = null;
         markCleanExit();

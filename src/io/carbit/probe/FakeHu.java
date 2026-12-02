@@ -485,10 +485,14 @@ public class FakeHu {
                     {"com.baidu.carlife", "com.baidu.carlife.CarlifeActivity"},
                     {"com.baidu.carlife", "com.baidu.che.codriver.ui.MainActivity"},
                     {"com.baidu.carlife.vivo", "com.baidu.carlife.CarlifeActivity"},
+                    {"com.vivo.carlink", ""},
                     {"com.vivo.carlauncher", "com.vivo.connectguide.activity.connect.CarLifeWlanConnectActivity"},
                     {"com.vivo.car.networking", "com.vivo.car.networking.ui.MainActivity"},
                     {"com.oplus.ocar", "com.oplus.ocar.CarlifeActivity"},
                     {"com.baidu.carlife.oppo", "com.baidu.carlife.CarlifeActivity"},
+                    {"com.oplus.ocs.carlink", ""},
+                    {"com.coloros.ocs.carlink", ""},
+                    {"com.heytap.carlink", ""},
                     {"com.hihonor.auto", "com.hihonor.auto.settings.ManagerActivity"},
                     {"com.hihonor.auto", "com.hihonor.auto.SupportCarListActivity"},
                     {"com.baidu.carlife.honor", "com.baidu.carlife.CarlifeActivity"},
@@ -504,9 +508,10 @@ public class FakeHu {
                     {"com.baidu.carlife", "com.baidu.che.codriver.ui.MainActivity"},
                     {"com.baidu.carlife", ""},
             },
-            // 3 vivo 智能车载：先直起插件，再退回原厂 WLAN 向导
+            // 3 vivo 智能车载：先直起插件，再退回原厂 WLAN 向导/旧包
             {
                     {"com.baidu.carlife.vivo", "com.baidu.carlife.CarlifeActivity"},
+                    {"com.vivo.carlink", ""},
                     {"com.vivo.carlauncher", "com.vivo.connectguide.activity.connect.CarLifeWlanConnectActivity"},
                     {"com.vivo.car.networking", "com.vivo.car.networking.ui.MainActivity"},
                     {"com.vivo.carlauncher", ""},
@@ -516,6 +521,9 @@ public class FakeHu {
             {
                     {"com.oplus.ocar", "com.oplus.ocar.CarlifeActivity"},
                     {"com.baidu.carlife.oppo", "com.baidu.carlife.CarlifeActivity"},
+                    {"com.oplus.ocs.carlink", ""},
+                    {"com.coloros.ocs.carlink", ""},
+                    {"com.heytap.carlink", ""},
                     {"com.oplus.ocar", ""},
                     {"com.baidu.carlife.oppo", ""},
             },
@@ -537,7 +545,11 @@ public class FakeHu {
             {"com.baidu.carlife.honor", "荣耀 CarLife 插件"},
             {"com.vivo.car.networking", "vivo 智能车载"},
             {"com.vivo.carlauncher", "vivo 车联向导"},
+            {"com.vivo.carlink", "vivo 车载(旧版)"},
             {"com.oplus.ocar", "OPPO Car+"},
+            {"com.oplus.ocs.carlink", "OPPO 车联(旧版)"},
+            {"com.coloros.ocs.carlink", "ColorOS 车联(旧版)"},
+            {"com.heytap.carlink", "OPPO 车联(heytap)"},
             {"com.hihonor.auto", "荣耀车联"},
     };
 
@@ -579,6 +591,9 @@ public class FakeHu {
 
     private long lastPullAt;
     private String lastPullPkg = "";
+    /** 8.104：前台 Activity。CarMode 的 NativeLaunch.open(Activity) 就是用 Activity 上下文 startActivity，
+     *  在 OriginOS/ColorOS 上比"app context + NEW_TASK"更不容易被后台启动限制拦掉。 */
+    public static volatile android.app.Activity curActivity;
 
     private void pullUp() {
         String[][] list = candidates();
@@ -606,16 +621,20 @@ public class FakeHu {
             if (!installed(ctx, c[0])) continue;
             if (c[1] == null || c[1].isEmpty()) continue;
             // 8.101：6 秒节流，同一家短时间不重复拉（对应 CarMode 第 2/8/25/60 次重试才重拉）
+            // 8.104：原来是 return —— 第一次 startActivity 若被后台启动限制挡掉，后面几轮全被吞，
+            // 表现就是"完全拉不起"。改成只跳过这一家，继续试后面的候选。
             if (c[0].equals(lastPullPkg) && System.currentTimeMillis() - lastPullAt < 6000) {
-                log("· 6 秒内刚拉过 " + c[0] + "，先不重复拉，等它自己连 7240");
-                return;
+                log("· 6 秒内刚拉过 " + c[0] + "，跳过这一条候选（继续试下一家）");
+                continue;
             }
             try {
                 Intent it = new Intent();
                 it.setComponent(new ComponentName(c[0], c[1]));
-                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                // vivo：插件包直起要带上这两个 extra，否则它进的是普通首页而不是车机连接流程
+                // vivo：插件包直起要带上这两个 extra + ACTION_MAIN，否则进的是普通首页而不是车机连接流程
+                // （CarMode VivoBootstrap.java:479 原样：Intent("android.intent.action.MAIN").setComponent(...)
+                //   .putExtra("from_type",3).putExtra("mix_manual",true)）
                 if ("com.baidu.carlife.vivo".equals(c[0])) {
+                    it.setAction("android.intent.action.MAIN");
                     it.putExtra("from_type", 3);
                     it.putExtra("mix_manual", true);
                 }
@@ -625,8 +644,15 @@ public class FakeHu {
                 }
                 lastPullPkg = c[0];
                 lastPullAt = System.currentTimeMillis();
-                ctx.startActivity(it);
-                log("√ 已拉起 " + c[0] + "/" + c[1]);
+                android.app.Activity act = curActivity;
+                if (act != null && !act.isFinishing()) {
+                    act.startActivity(it);
+                    log("√ 已拉起 " + c[0] + "/" + c[1] + "（Activity 上下文）");
+                } else {
+                    it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(it);
+                    log("√ 已拉起 " + c[0] + "/" + c[1]);
+                }
                 checkSurvived(c[0]);
                 return;
             } catch (Throwable t) {
@@ -639,8 +665,13 @@ public class FakeHu {
             try {
                 Intent li = ctx.getPackageManager().getLaunchIntentForPackage(c[0]);
                 if (li == null) continue;
-                li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                ctx.startActivity(li);
+                android.app.Activity act2 = curActivity;
+                if (act2 != null && !act2.isFinishing()) {
+                    act2.startActivity(li);
+                } else {
+                    li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(li);
+                }
                 log("√ 已用启动页拉起 " + c[0] + "（" + li.getComponent().getClassName() + "）");
                 checkSurvived(c[0]);
                 return;

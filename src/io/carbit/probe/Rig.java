@@ -944,6 +944,11 @@ public final class Rig {
                 log.line("★★ [" + port + "] 仪表连入 " + from);
                 new Thread(new Runnable() {
                     @Override public void run() {
+                        // 8.104：记下这条会话是怎么断的。之前只有一句“连接关闭”，
+                        // 荣耀那台在 10921 回完 0x0011 后 2ms 断开，无法分辨是对端关还是我们关。
+                        String why = "";
+                        int frames = 0;
+                        long t0 = System.currentTimeMillis();
                         try {
                             java.io.InputStream in = c.getInputStream();
                             java.io.OutputStream out = c.getOutputStream();
@@ -953,12 +958,14 @@ public final class Rig {
                                 // 先按 8 字节 ReqBase（cmdType u16 / cmdLength u16 / token i32，全小端）读
                                 byte[] hdr = new byte[8];
                                 int got = readFullyN(in, hdr, 8);
-                                if (got < 8) break;
+                                if (got < 8) { why = "对端关闭（EOF，读了 " + got + "B）"; break; }
+                                frames++;
                                 int cmd = (hdr[0] & 0xFF) | ((hdr[1] & 0xFF) << 8);
                                 int len = (hdr[2] & 0xFF) | ((hdr[3] & 0xFF) << 8);
                                 byte[] body = new byte[len];
                                 if (len > 0 && readFullyN(in, body, len) < len) {
                                     log.line("   [" + port + "] 只读到部分 body，放弃");
+                                    why = "body 读不全（声明 " + len + "B）";
                                     break;
                                 }
                                 if (cmd == 0x0072) {
@@ -1022,13 +1029,39 @@ public final class Rig {
                                     out.write(ry); out.flush();
                                     log.line("   [" + port + "] 已回 RLY_RV_CONFIG_CAPTURE(0x0011) encoder=2 "
                                             + cw + "x" + ch + " —— 等它连 10920 要帧");
+                                    // 8.104：荣耀 PTP-AN10 那台，10921 收到 CONFIG、我们回完 0x0011 后 2ms 就断开，
+                                    // 此后再也没发 0x0070(RV_DATA_START)，10920 一次都没连入 → 仪表黑屏但帧在编。
+                                    // 对照 OPPO 成功那次：CONFIG → 0x0040 心跳 → 0x0070 → 10920 拉帧。
+                                    // 这里补一刀：CONFIG 之后 3 秒还没开流，就往 PXC 会话补发 0x20020(AppStatus)，
+                                    // 按它刚报的尺寸，逼仪表切进投屏页。
+                                    new Thread(new Runnable() { @Override public void run() {
+                                        try { Thread.sleep(3000); } catch (Throwable ignored) { }
+                                        if (!running || rvArmed) return;
+                                        Socket px = pxcRvsSock;
+                                        if (px == null || px.isClosed()) {
+                                            log.line("   [10921] CONFIG 后 3 秒没等到 0x0070，且 PXC 会话已断，没法补 0x20020");
+                                            return;
+                                        }
+                                        try {
+                                            sendPxc(px.getOutputStream(), 0x00020020,
+                                                    appStatusJson().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                                            log.line("   [10921] CONFIG 后 3 秒没等到 0x0070 → 已往 PXC 补发 0x20020 APPSTATUS("
+                                                    + FakeHu.targetW + "x" + FakeHu.targetH + ")，逼仪表进投屏页");
+                                        } catch (Throwable t) {
+                                            log.line("   [10921] 补发 0x20020 失败 " + t);
+                                        }
+                                    } }, "rv-nostart").start();
                                 }
                             }
                         } catch (Throwable ignored) {
+                            if (running) why = "异常 " + ignored.getClass().getSimpleName()
+                                    + (ignored.getMessage() == null ? "" : "：" + ignored.getMessage());
                         } finally {
                             rvsSocks.remove(c);
                             try { c.close(); } catch (Throwable ignored) { }
-                            log.line("   [" + port + "] 连接关闭");
+                            log.line("   [" + port + "] 连接关闭（存活 " + (System.currentTimeMillis() - t0)
+                                    + "ms / 收到 " + frames + " 帧 / rvArmed=" + rvArmed
+                                    + (why.length() > 0 ? " / " + why : (running ? "" : " / 我们主动停")) + "）");
                         }
                     }
                 }, "pxc" + port).start();
