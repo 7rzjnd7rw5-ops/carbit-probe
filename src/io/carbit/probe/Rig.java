@@ -930,9 +930,34 @@ public final class Rig {
         throw new java.net.BindException("port " + port);
     }
 
+    /** 8.116：这几个口不能“抢不到就本轮报废”。
+     *  14:54 那份日志里 10920/10921/10922 三个口全程 EADDRINUSE —— 大概率是 CarLife / vivo 智能车载
+     *  自己就占着这几个口（CarWith 的 PXCService 本来就在 10922 上 accept），它们从上一轮起来后
+     *  一直活着，极享再怎么重试也抢不到，结果仪表一次都没连进来、推给仪表恒 0 帧。
+     *  现在改成：抢不到就一直每 3 秒抢一次，直到绑上或本轮结束（CarLife 一退出能自愈）。 */
+    private ServerSocket bindPersist(int port, Net.Log lg) {
+        int tries = 0;
+        while (running) {
+            try {
+                ServerSocket ss = bindHard(port, lg, 1);
+                if (tries > 0 && lg != null) lg.line("· 端口 " + port + " 抢回来了（等了约 " + (tries * 3) + " 秒）");
+                return ss;
+            } catch (Exception e) {
+                tries++;
+                if (tries == 1 && lg != null) lg.line("× 端口 " + port + " 一时抢不到（" + e.getMessage()
+                        + "）—— 大概率是 CarLife / CarWith 自己占着这几个口；不放弃，每 3 秒再抢一次");
+                if (tries % 10 == 0 && lg != null) lg.line("· 端口 " + port + " 还被占（已等 " + (tries * 3)
+                        + " 秒）：请强停 CarLife/车机端再重开投屏，或先开极享投屏再拉 CarLife");
+                try { Thread.sleep(3000); } catch (Throwable ignored) { }
+            }
+        }
+        return null;
+    }
+
     private void acceptPxcReverse() {
         try {
-            ServerSocket ss = bindHard(PXC_REVERSE_PORT, log, 40);
+            ServerSocket ss = bindPersist(PXC_REVERSE_PORT, log);
+            if (ss == null) return;
             pxcRvsSs = ss;
             log.line("监听 :" + PXC_REVERSE_PORT + " 已就绪（仪表反连的 PXC 主控口）");
             while (running) {
@@ -961,7 +986,8 @@ public final class Rig {
     private void acceptPxcLegacy(final int port) {
         ServerSocket ss = null;
         try {
-            ss = bindHard(port, log, 40);
+            ss = bindPersist(port, log);
+            if (ss == null) return;
             legacySs.add(ss);
             log.line("监听 :" + port + " 已就绪（仪表可能会在授权后连这里）");
             while (running) {
