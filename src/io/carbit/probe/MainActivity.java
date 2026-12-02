@@ -1750,6 +1750,18 @@ public class MainActivity extends Activity implements Net.Log {
     /** 一键上车：先起假车机取流，2.5 秒后再把端口和推流开起来。 */
     private void doStartAll() {
         if (!requireWifi("开始投屏")) return;
+        // 8.138：12-02 23:25-23:26 那轮日志里「开始投屏」被 0.2 秒一次地反复触发（网关探测/直连/重连
+        // 几条路互相回调），一路刷了上千行、还把 CPU 顶着跑。这里在没进到真正投屏之前做 0.8 秒节流。
+        long nowAll = System.currentTimeMillis();
+        if (!wasStreaming && nowAll - lastStartAllAt < 800) {
+            if (++startAllSkip % 20 == 1) {
+                line("· 「开始投屏」在 0.8 秒内被重复触发（第 " + startAllSkip + " 次），已节流；说明有回调在死循环");
+            }
+            return;
+        }
+        lastStartAllAt = nowAll;
+        // 8.138：白名单申请提到这里——一点「开始投屏」就弹，不再挂在假车机后面（那步常常走不到）
+        ensureBatteryWhitelist();
         // 8.38：实测每次重连都会连开两遍（相隔约 1 秒），第二遍把刚建好的 10920/10921 与 PXC 会话
         // 再拆一次，仪表那边会话编号一路涨到第 2/3 次。这里做 1.5 秒内的重复启动拦截。
         long now = System.currentTimeMillis();
@@ -1895,6 +1907,8 @@ public class MainActivity extends Activity implements Net.Log {
     private int silentFixes;
     private boolean autoReboot;        // 8.36：这次 doStartAll 是看门狗发起的
     private long lastStartAt;          // 8.38：上次真正开投屏的时刻，用于拦住重复启动
+    private long lastStartAllAt;       // 8.138：上次进 doStartAll 的时刻，用于 0.8 秒节流
+    private int startAllSkip;          // 8.138：被节流次数
     private boolean autoPushDone;      // 8.38：本轮已自动推过日志
     private BroadcastReceiver screenRx;
 
@@ -4799,6 +4813,7 @@ public class MainActivity extends Activity implements Net.Log {
     private void startKeepAlive() {
         try { startForegroundService(new android.content.Intent(this, KeepAliveService.class)); }
         catch (Throwable t) { startService(new android.content.Intent(this, KeepAliveService.class)); }
+        line("· 前台保活服务：已拉起（WakeLock + 通知）。被冻住时唯一解法是把它加进「省电白名单 / 应用启动管理→手动管理」");
     }
 
     private void stopKeepAlive() {
