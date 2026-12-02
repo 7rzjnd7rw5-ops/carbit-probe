@@ -4189,6 +4189,23 @@ public class MainActivity extends Activity implements Net.Log {
         return new java.io.File(getFilesDir(), "clean-exit.flag").exists();
     }
 
+    /** 8.109：前后台探针。别的 App 真的盖到前台时，本 Activity 一定会收到 onPause；
+     *  没收到就说明 startActivity 被系统静默拦了（后台弹界面限制），日志里「已拉起」是假成功。 */
+    public static volatile long lastPauseAt;
+    public static volatile long lastResumeAt;
+
+    @Override
+    protected void onPause() {
+        lastPauseAt = System.currentTimeMillis();
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        lastResumeAt = System.currentTimeMillis();
+        super.onResume();
+    }
+
     @Override
     protected void onDestroy() {
         try { if (FakeHu.curActivity == this) FakeHu.curActivity = null; } catch (Throwable ignored) { }

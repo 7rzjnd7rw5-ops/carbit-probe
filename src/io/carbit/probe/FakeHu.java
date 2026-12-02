@@ -644,6 +644,8 @@ public class FakeHu {
                 }
                 lastPullPkg = c[0];
                 lastPullAt = System.currentTimeMillis();
+                long t0 = lastPullAt;
+                logPermHint(c[0]);
                 android.app.Activity act = curActivity;
                 if (act != null && !act.isFinishing()) {
                     act.startActivity(it);
@@ -653,7 +655,7 @@ public class FakeHu {
                     ctx.startActivity(it);
                     log("√ 已拉起 " + c[0] + "/" + c[1]);
                 }
-                checkSurvived(c[0]);
+                checkSurvived(c[0], c[1], t0);
                 return;
             } catch (Throwable t) {
                 log("· " + c[0] + "/" + c[1] + " 起不来：" + t.getClass().getSimpleName());
@@ -665,6 +667,8 @@ public class FakeHu {
             try {
                 Intent li = ctx.getPackageManager().getLaunchIntentForPackage(c[0]);
                 if (li == null) continue;
+                long t0 = System.currentTimeMillis();
+                logPermHint(c[0]);
                 android.app.Activity act2 = curActivity;
                 if (act2 != null && !act2.isFinishing()) {
                     act2.startActivity(li);
@@ -673,21 +677,54 @@ public class FakeHu {
                     ctx.startActivity(li);
                 }
                 log("√ 已用启动页拉起 " + c[0] + "（" + li.getComponent().getClassName() + "）");
-                checkSurvived(c[0]);
+                checkSurvived(c[0], li.getComponent().getClassName(), t0);
                 return;
             } catch (Throwable ignored) { }
         }
         log("× 没找到可拉起的手机端车机：" + sourceName(SOURCE) + "（包名在，但入口 Activity 都对不上）");
     }
 
+    /** 8.109：把"能不能弹界面"相关的权限状态提前打出来。
+     *  Android 10 起，后台/非前台进程 startActivity 会被 BAL 限制静默拦掉，
+     *  表现就是"日志说已拉起，屏幕上什么都没有"。 */
+    private void logPermHint(String pkg) {
+        try {
+            android.content.pm.PackageManager pm = ctx.getPackageManager();
+            boolean overlay = pm.checkPermission(android.Manifest.permission.SYSTEM_ALERT_WINDOW, pkg)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            boolean notif = pm.checkPermission("android.permission.POST_NOTIFICATIONS", pkg)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            log("· " + pkg + " 权限：悬浮窗/后台弹界面=" + (overlay ? "有" : "没有")
+                    + "，通知=" + (notif ? "有" : "没有"));
+        } catch (Throwable t) { }
+    }
+
     /**
      * 8.97：判断"拉起之后它还在不在"，一律不碰 7240 —— 控制口只允许车机连一条，
      * 我们额外去连一下再关掉，CarWith 有可能把它当成"车机断开"（8.96 的 18:18 那次
      * 36 帧就 Connection reset，就是在那之后）。改成读 /proc/net/tcp* 看 7240 有没有 LISTEN。
+     * 8.109：再加一条更硬的判据——别的 App 真的盖到前台，本 Activity 必然收到 onPause；
+     * 800ms 内没收到就说明 startActivity 被系统拦了，"已拉起"是假成功。
      */
-    private void checkSurvived(final String pkg) {
+    private void checkSurvived(final String pkg, final String act, final long t0) {
         new Thread(new Runnable() {
             @Override public void run() {
+                try { Thread.sleep(900); } catch (Throwable ignored) { }
+                if (!running) return;
+                boolean covered = MainActivity.lastPauseAt > t0;
+                if (covered) log("√ " + pkg + " 真的盖到前台了（本界面收到 onPause，界面确实起来了）");
+                else {
+                    log("× " + pkg + " 界面没盖上来（900ms 内本界面没收到 onPause）—— startActivity 被系统静默拦了，"
+                            + "不是包名问题：去 设置 → 应用 → 极享 → 打开「后台弹出界面/显示在其他应用上层/自启动」再试");
+                    // 8.109：再补一次，带 NEW_TASK + RESET_TASK_IF_NEEDED，独立任务栈更容易被放行
+                    try {
+                        Intent retry = new Intent();
+                        retry.setComponent(new ComponentName(pkg, act));
+                        retry.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                        ctx.startActivity(retry);
+                        log("· 已补跳一次 " + pkg + "/" + act + "（NEW_TASK + RESET_TASK）");
+                    } catch (Throwable t2) { log("· 补跳失败 " + t2.getClass().getSimpleName()); }
+                }
                 try { Thread.sleep(1500); } catch (Throwable ignored) { }
                 if (!running) return;
                 int st = listenState(P_CMD);   // 1=在监听 0=不在 -1=读不到
@@ -941,6 +978,10 @@ public class FakeHu {
                     log("← VIDEO_ENCODER_INIT_DONE " + hex(pl) + "（编码器已按此尺寸就绪）");
                     try { sendCmd(VIDEO_ENCODER_START, new byte[0]); log("→ VIDEO_ENCODER_START"); }
                     catch (Exception e) { log("× START 发送失败 " + e); }
+                } else if (type == 65574) {
+                    // 8.109：CarLife 每次连上 1.2 秒后固定发这一条（44 字节），以前只当未知命令记个长度。
+                    // 先原样打出来，确认它到底是不是"车机屏幕/编码参数"，再决定要不要拿它当 INIT 尺寸。
+                    log("← CarLife 65574 车机显示参数 len=" + len + "：" + hex(pl));
                 } else if (type == MD_FEATURE_CONFIG_REQUEST) {
                     log("← 车机配置请求 65617，回：音频走手机本地");
                     sendFeatureConfig();
@@ -1227,7 +1268,11 @@ public class FakeHu {
                         | ((head[2] & 0xff) << 8) | (head[3] & 0xff);
                 int type = ((head[8] & 0xff) << 24) | ((head[9] & 0xff) << 16)
                         | ((head[10] & 0xff) << 8) | (head[11] & 0xff);
-                if (len <= 0 || len > 4 * 1024 * 1024) { log("× Video 长度异常 " + len); break; }
+                if (len <= 0 || len > 4 * 1024 * 1024) {
+                    // 8.109：0 长度多半是 CarLife 自己发的"停流"控制帧，头里的 type 就是判据，一起打出来
+                    log("× Video 长度异常 " + len + " 头 " + hex(head) + " type=" + type);
+                    break;
+                }
                 byte[] pl = new byte[len];
                 if (!readFully(in, pl, len)) break;
                 // 8.91：协商了内容加密后，视频 body 是 AES/ECB/PKCS5 密文
