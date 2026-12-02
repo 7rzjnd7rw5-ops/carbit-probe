@@ -203,6 +203,8 @@ public final class Proto {
         // 37604 不是 250GT 专属：SR4 Max 的码也是 37604（2026-12-02 实测），这台只是"咕咕行平台车机"的公共 modelid
         if ("37604".equals(modelId)) return "无极 咕咕行车机（37604，热点 VOGE-5G-；250GT/SR4 Max 共用）";
         if ("45103".equals(modelId)) return "无极 DS625X（VOGE-）";
+        // 37603：贝纳利 552X（2025 款）/ 钱江智行 App，热点 qj-5G-，与咕咕行同为 CarBit SDK、只换身份
+        if ("37603".equals(modelId)) return "钱江/贝纳利 钱江智行车机（37603，热点 qj-5G-）";
         return "未登记车型(" + modelId + ")";
     }
 

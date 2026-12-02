@@ -685,6 +685,19 @@ public final class Rig {
     public static final int VARIANT_COUNT = 7;
 
     public static String variantName(int v) {
+        // 8.135：modelid=37603（钱江智行/552X）用自己那套身份假设，别拿咕咕行的名字误导判断
+        if ("37603".equals(Proto.DASH_MODEL_ID)) {
+            switch (v) {
+                case 0: return "0 钱江包名+V6.9.3(872)+qj-release 指纹";
+                case 1: return "1 钱江包名+V6.9.3(872)+无指纹";
+                case 2: return "2 钱江包名+vcode 7803+无指纹";
+                case 3: return "3 钱江包名+vcode 7803+V6.9.2(7803) 指纹";
+                case 4: return "4 钱江包名+V6.9.3(872)-release 指纹";
+                case 5: return "5 钱江包名+V6.9.3(872)-qianjiang-release 指纹";
+                case 6: return "6 钱江包名+supportFunction=0";
+                default: return String.valueOf(v);
+            }
+        }
         switch (v) {
             case 0: return "0 咕咕行包名+全字段(gugu/50/token0/指纹)";
             case 1: return "1 咕咕行包名+无指纹";
@@ -1353,21 +1366,39 @@ public final class Rig {
         roundSuccess = false;
         roundSessions = rvsSessionNo;
 
-        String pkg = "com.caigetuxun.app.gugu";
-        String verCode = "50";
+        // 8.135：modelid=37603（钱江智行 / 贝纳利 552X）单独一套身份。协议栈同一家 SDK，
+        // 变的只有 package / versionCode / 指纹；其余字段与咕咕行一字不差，免得同时改多个变量。
+        boolean qj = "37603".equals(Proto.DASH_MODEL_ID);
+        String pkg = qj ? "com.qianjiang.ranyoumotorcycle" : "com.caigetuxun.app.gugu";
+        String verCode = qj ? "872" : "50";
         String token = "0";
         String pub = rsaPubKey();
         String enc = rsaEncHuid();
-        String fp = "\"appVersionFingerPrint\":\"V:1.3.4(50)-voge-release\",";
+        String fp = qj ? "\"appVersionFingerPrint\":\"V:6.9.3(872)-qj-release\","
+                : "\"appVersionFingerPrint\":\"V:1.3.4(50)-voge-release\",";
         String sf = "128";
-        switch (v) {
-            case 1:  fp = ""; break;
-            case 2:  verCode = "1"; break;
-            case 3:  sf = "0"; break;
-            case 4:  pkg = "com.jczy.voge"; break;
-            case 5:  pkg = "com.jczy.voge"; verCode = "\"50\""; token = "\"0\""; break;
-            case 6:  pkg = "com.jczy.voge"; pub = ""; enc = ""; break;
-            default: break;
+        if (qj) {
+            switch (v) {
+                case 1:  fp = ""; break;
+                case 2:  verCode = "7803"; fp = ""; break;
+                case 3:  verCode = "7803"; fp = "\"appVersionFingerPrint\":\"V:6.9.2(7803)-qj-release\","; break;
+                case 4:  fp = "\"appVersionFingerPrint\":\"V:6.9.3(872)-release\","; break;
+                case 5:  fp = "\"appVersionFingerPrint\":\"V:6.9.3(872)-qianjiang-release\","; break;
+                case 6:  sf = "0"; break;
+                default: break;
+            }
+            log.line("[PXC反连] 身份(钱江) package=" + pkg + " versionCode=" + verCode
+                    + " 指纹=" + (fp.length() == 0 ? "无" : "有") + " supportFunction=" + sf);
+        } else {
+            switch (v) {
+                case 1:  fp = ""; break;
+                case 2:  verCode = "1"; break;
+                case 3:  sf = "0"; break;
+                case 4:  pkg = "com.jczy.voge"; break;
+                case 5:  pkg = "com.jczy.voge"; verCode = "\"50\""; token = "\"0\""; break;
+                case 6:  pkg = "com.jczy.voge"; pub = ""; enc = ""; break;
+                default: break;
+            }
         }
         return "{"
                 + "\"pxcVersion\":\"1.0.2\","
@@ -1589,7 +1620,7 @@ public final class Rig {
                     int link = wifiLinkMbps();
                     String js = "{\"usbSpeed\":0,\"wifiSpeed\":" + link + "}";
                     sendPxc(out, 0x00010691, js.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                    log.line("[PXC反连] 0x10690 链路速率查询（车机给的是 "
+                    log.line("★★ [PXC反连] 0x10690 链路速率查询（车机给的是 "
                             + grab(body, "usbSpeed") + "/" + grab(body, "wifiSpeed") + "）→ 已回 0x10691 " + js);
                 } else if (cmd == 0x00030010) {
                     // R2A_AUTH_HUID：车机用我们的公钥加密一段数据发过来，我们用私钥解开再回 cmd+1。

@@ -206,7 +206,9 @@ public class P2p {
                                 }
                                 if (wantName != null && wantName.equalsIgnoreCase(d.deviceName)) { pick = d; break; }
                                 String up = d.deviceName.toUpperCase();
-                                if (up.contains("VOGE") || up.contains("DS625") || up.contains("EASYCONN")) pick = d;
+                                // 8.135：加钱江/贝纳利（qj-5G-* / QIANJIANG / BENELLI），老前缀不动
+                                if (up.contains("VOGE") || up.contains("DS625") || up.contains("EASYCONN")
+                                        || up.contains("QJ-5G") || up.contains("QIANJIANG") || up.contains("BENELLI")) pick = d;
                             }
                             if (pick == null && peers.getDeviceList().size() == 1) {
                                 pick = peers.getDeviceList().iterator().next();
