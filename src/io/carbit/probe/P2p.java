@@ -174,6 +174,7 @@ public class P2p {
         final BroadcastReceiver rx = new BroadcastReceiver() {
             private boolean connecting = false;
             private boolean done = false;
+            private boolean noPeerHinted = false;
 
             @Override public void onReceive(Context c, final Intent i) {
                 try { handle(c, i); } catch (Throwable t) { cbo.log("p2p 回调异常: " + t); }
@@ -199,7 +200,13 @@ public class P2p {
                                 pick = peers.getDeviceList().iterator().next();
                             }
                             cbo.log("P2P 设备: " + (names.length() == 0 ? "（空）" : names));
-                            if (pick == null) { cbo.log("没找到像仪表的目标，继续扫…"); return; }
+                            if (pick == null) {
+                                if (!noPeerHinted) {
+                                    noPeerHinted = true;
+                                    cbo.log("没找到像仪表的目标，继续扫…（仪表没在广播 P2P：去仪表上重新进一次投屏/互联页，或熄火重启仪表）");
+                                }
+                                return;
+                            }
                             if (connecting) return;
                             connecting = true;
                             cbo.log("匹配到 " + pick.deviceName + " / " + pick.deviceAddress + "，正在连接（WPS=PBC，GO 意图=-1）");
@@ -245,7 +252,10 @@ public class P2p {
                     new android.os.Handler(Looper.getMainLooper()).postDelayed(startDiscover[0], 1200);
                 }
                 @Override public void onFailure(int reason) {
-                    cbo.log("拆组：reason=" + reason + "(" + reasonText(reason) + ")（本来没有组时会这样，正常）");
+                    cbo.log("拆组：reason=" + reason + "(" + reasonText(reason) + ")（本来没有组时会这样，正常）"
+                            + (reason == WifiP2pManager.BUSY
+                                ? "；旧组拆不掉 → 到「设置 → WLAN」里把 VOGE-XXXX 断开一次，再回来重试"
+                                : ""));
                     new android.os.Handler(Looper.getMainLooper()).postDelayed(startDiscover[0], 300);
                 }
             });
