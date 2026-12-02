@@ -353,6 +353,10 @@ public final class Transcode {
                     if (log != null) log.line("· 转码输出参数集 " + (csdHead == null ? "无" : csdHead.length + "B")
                             + " profile=" + safeGet(f, MediaFormat.KEY_PROFILE)
                             + " level=" + safeGet(f, MediaFormat.KEY_LEVEL)
+                            // 8.131：只加取证，不改任何编码参数——糊的时候要先看编码器到底认没认 4096kbps/CBR
+                            + " bitrate=" + safeGet(f, MediaFormat.KEY_BIT_RATE)
+                            + " brmode=" + safeGet(f, "bitrate-mode")
+                            + " fps=" + safeGet(f, MediaFormat.KEY_FRAME_RATE)
                             + " " + safeGet(f, MediaFormat.KEY_WIDTH) + "x" + safeGet(f, MediaFormat.KEY_HEIGHT)
                             + "（关键帧前会自带，供仪表解码器初始化）");
                     lastStatAt = System.currentTimeMillis();
