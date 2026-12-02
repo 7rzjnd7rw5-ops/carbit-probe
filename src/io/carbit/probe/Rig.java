@@ -1633,6 +1633,12 @@ public final class Rig {
                                 + "\",\"client_set\":\"" + cs + "\"}";
                         sendPxc(out, 0x000201C0, rj.getBytes(java.nio.charset.StandardCharsets.UTF_8));
                         log.line("[PXC反连] 车机 CHECK_SN sn=" + sn + " → 已回 0x201C0 授权通过");
+                        // 8.127：拿仪表自报的 sn 跟扫码存下的比一下——地址层面都是猜，这条才是硬证据
+                        if (Proto.DASH_SN != null && Proto.DASH_SN.length() > 0 && sn != null
+                                && sn.length() > 0 && !sn.equals(Proto.DASH_SN)) {
+                            log.line("★ 注意：仪表自报 sn=" + sn + "，扫码记下的是 " + Proto.DASH_SN
+                                    + " —— 可能连到了另一台车（投屏能用但身份不符）");
+                        }
                         // 官方 ECP_P2C_JUMP_TO_CAR_PAGE(0x20480)：授权通过后手机要主动把车机切到“车机页”，
                         // 不点这一下仪表就干挂着不动（上一轮实车挂住了 3 分钟一帧不发）。
                         sendPxc(out, 0x00020480, "{\"page\":1}".getBytes(java.nio.charset.StandardCharsets.UTF_8));

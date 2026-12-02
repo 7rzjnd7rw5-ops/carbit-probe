@@ -195,7 +195,13 @@ public class P2p {
                             for (WifiP2pDevice d : peers.getDeviceList()) {
                                 if (d.deviceName == null || d.deviceName.length() == 0) continue;
                                 names = names + d.deviceName + "(" + d.deviceAddress + ") ";
-                                if (wantMac != null && wantMac.equalsIgnoreCase(d.deviceAddress)) { pick = d; break; }
+                                // 8.127：码里的 mac 是 WLAN/AP 的 BSSID，P2P 的 deviceAddress 通常是同芯片 +1/+2，
+                                // 全等永远不中。改成前 5 字节相同就算同一台。
+                                if (wantMac != null && d.deviceAddress != null
+                                        && wantMac.trim().length() >= 14 && d.deviceAddress.length() >= 14
+                                        && d.deviceAddress.substring(0, 14).equalsIgnoreCase(wantMac.trim().substring(0, 14))) {
+                                    pick = d; break;
+                                }
                                 if (wantName != null && wantName.equalsIgnoreCase(d.deviceName)) { pick = d; break; }
                                 String up = d.deviceName.toUpperCase();
                                 if (up.contains("VOGE") || up.contains("DS625") || up.contains("EASYCONN")) pick = d;

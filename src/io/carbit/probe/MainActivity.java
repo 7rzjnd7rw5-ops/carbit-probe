@@ -1928,6 +1928,8 @@ public class MainActivity extends Activity implements Net.Log {
     private volatile boolean wifiJoinBusy;
     private volatile boolean hotspotTried;
     private volatile String dashSelfIp;
+    private volatile String dashWifiBssid;          // 8.127：码里带 mac 时用它锁定热点 BSSID
+    private volatile boolean dashWifiRetriedNoBssid;
 
     private void releaseDashWifi() {
         android.net.ConnectivityManager cm = dashCm;
@@ -1967,9 +1969,22 @@ public class MainActivity extends Activity implements Net.Log {
         line("");
         line("=== 先连仪表热点「" + ssid + "」（历史能投上的两轮仪表都在 192.168.0.1） ===");
         try {
-            android.net.wifi.WifiNetworkSpecifier spec =
+            android.net.wifi.WifiNetworkSpecifier.Builder sb =
                     new android.net.wifi.WifiNetworkSpecifier.Builder()
-                            .setSsid(ssid).setWpa2Passphrase(pwd).build();
+                            .setSsid(ssid).setWpa2Passphrase(pwd);
+            final String bssid = dashWifiRetriedNoBssid ? null : dashWifiBssid;
+            boolean locked = false;
+            if (bssid != null && bssid.trim().length() == 17 && android.os.Build.VERSION.SDK_INT >= 29) {
+                try {
+                    sb.setBssid(android.net.MacAddress.fromString(bssid.trim()));
+                    locked = true;
+                } catch (Throwable t) {
+                    line("· 码里的 mac 用不了（" + bssid + "）：" + t + " → 只按 SSID 连");
+                }
+            }
+            if (locked) line("· 按码里的 MAC 锁定热点 BSSID " + bssid + "（防止旁边同名车）");
+            final boolean lockedBssid = locked;
+            android.net.wifi.WifiNetworkSpecifier spec = sb.build();
             android.net.NetworkRequest req = new android.net.NetworkRequest.Builder()
                     .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
                     .removeCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -2031,6 +2046,14 @@ public class MainActivity extends Activity implements Net.Log {
                 @Override public void onUnavailable() {
                     ui.post(new Runnable() {
                         @Override public void run() {
+                            if (lockedBssid && !dashWifiRetriedNoBssid) {
+                                dashWifiRetriedNoBssid = true;
+                                line("· 锁 BSSID 没连上（热点可能换了口/换了 BSSID）→ 去掉锁按 SSID 再连一次");
+                                releaseDashWifi();
+                                wifiJoinBusy = false;
+                                joinDashHotspot(ssid, pwd, onFail);
+                                return;
+                            }
                             line("· 热点「" + ssid + "」连不上（仪表没开热点 / 密码不对 / 系统拦了）");
                             releaseDashWifi();
                             if (onFail != null) {
@@ -3401,9 +3424,32 @@ public class MainActivity extends Activity implements Net.Log {
             Toast.makeText(this, "已识别并复制密码 " + pwd + "，去连 " + ssid, Toast.LENGTH_LONG).show();
         } catch (Exception ignored) {
         }
-        line("扫码完成 → 自动接着走 Wi‑Fi Direct 直连（仪表当组主，12:26 那轮就是这么连上的）");
-        hotspotTried = false;
-        ui.postDelayed(new Runnable() { @Override public void run() { doDirect(true); } }, 500);
+        // 8.127：按码的内容分策略，不一刀切
+        //   新码（250GT 一类：带 mac + VOGE-5G-*/WPA2）→ 先连热点，并用 MAC 锁 BSSID，不通再 P2P
+        //   老码（DS625X：无 mac、VOGE-*/WPA-PSK）        → 先 P2P，不通再热点
+        String auth = u.getQueryParameter("auth");
+        String action = u.getQueryParameter("action");
+        boolean fiveG = ssid != null && ssid.toUpperCase().contains("-5G-");
+        boolean hasMac = qrMac != null && qrMac.trim().length() == 17;
+        dashWifiBssid = hasMac ? qrMac.trim() : null;
+        dashWifiRetriedNoBssid = false;
+        line("· 码参数：auth=" + auth + "  action=" + action + "  mac=" + qrMac
+                + "  " + (fiveG ? "5GHz 热点" : "2.4G 热点"));
+        final boolean hotspotFirst = hasMac && ("WPA2".equalsIgnoreCase(auth) || fiveG);
+        hotspotTried = hotspotFirst;   // 已经是"热点优先"，P2P 那边失败后别再回头连热点
+        if (hotspotFirst) {
+            line("扫码完成 → 策略：先连热点「" + ssid + "」（BSSID 锁定）→ 不通再走 Wi‑Fi Direct");
+            ui.postDelayed(new Runnable() {
+                @Override public void run() {
+                    joinDashHotspot(ssid, pwd, new Runnable() {
+                        @Override public void run() { doDirect(true); }
+                    });
+                }
+            }, 300);
+        } else {
+            line("扫码完成 → 策略：先 Wi‑Fi Direct 直连（仪表当组主）→ 不通再走热点");
+            ui.postDelayed(new Runnable() { @Override public void run() { doDirect(true); } }, 500);
+        }
     }
 
     private static final String PREF_DASH = "dash_identity";
