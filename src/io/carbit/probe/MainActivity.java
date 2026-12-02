@@ -1807,6 +1807,7 @@ public class MainActivity extends Activity implements Net.Log {
         silentObserving = false;   // 8.50：停就清掉观测窗口，别带到下一轮
         try { getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); } catch (Throwable ignored) { }
         releaseScreenLock();
+        releaseDashWifi();
         line("");
         line("=== 全部停止 ===");
         if (fakeHu != null) { try { fakeHu.stop(); } catch (Throwable ignored) { } fakeHu = null; }
@@ -1896,6 +1897,144 @@ public class MainActivity extends Activity implements Net.Log {
     private volatile boolean wifiPanelShown;   // WiFi 关着期间只自动弹一次面板，别反复打断 */
     private int wifiOffTicks;
 
+
+    // ── 8.112：先连仪表热点再谈投屏 ──
+    // 依据：11:08 / 13:07 两次真投上去的轮次，仪表都在 192.168.0.1（仪表自己开的热点）；
+    // 13:33 之后走 Wi-Fi Direct，本机拿到 192.168.13.20 但组主 5 个仪表端口全死，connect 也没有回调。
+    // 所以扫码后先主动加入 ssid/pwd 这条热点，并把本进程 socket 绑到这条网，端口通了才开投。
+    private volatile android.net.Network dashWifiNet;
+    private volatile android.net.ConnectivityManager dashCm;
+    private volatile android.net.ConnectivityManager.NetworkCallback dashWifiCb;
+    private volatile boolean wifiJoinBusy;
+    private volatile String dashSelfIp;
+
+    private void releaseDashWifi() {
+        android.net.ConnectivityManager cm = dashCm;
+        if (cm != null) {
+            try { cm.bindProcessToNetwork(null); } catch (Throwable ignored) { }
+            if (dashWifiCb != null) {
+                try { cm.unregisterNetworkCallback(dashWifiCb); } catch (Throwable ignored) { }
+            }
+        }
+        dashWifiCb = null; dashWifiNet = null; dashSelfIp = null; wifiJoinBusy = false;
+    }
+
+    private static String ipv4Of(android.net.ConnectivityManager cm, android.net.Network net) {
+        try {
+            if (net == null || cm == null) return null;
+            android.net.LinkProperties lp = cm.getLinkProperties(net);
+            if (lp == null) return null;
+            for (android.net.LinkAddress la : lp.getLinkAddresses()) {
+                if (la.getAddress() instanceof java.net.Inet4Address) {
+                    return la.getAddress().getHostAddress();
+                }
+            }
+        } catch (Throwable ignored) { }
+        return null;
+    }
+
+    private void joinDashHotspot(final String ssid, final String pwd, final Runnable onFail) {
+        if (ssid == null || pwd == null || ssid.length() == 0) {
+            if (onFail != null) onFail.run();
+            return;
+        }
+        if (wifiJoinBusy) {
+            line("· 热点连接已经在跑，不重复发起");
+            return;
+        }
+        wifiJoinBusy = true;
+        line("");
+        line("=== 先连仪表热点「" + ssid + "」（历史能投上的两轮仪表都在 192.168.0.1） ===");
+        try {
+            android.net.wifi.WifiNetworkSpecifier spec =
+                    new android.net.wifi.WifiNetworkSpecifier.Builder()
+                            .setSsid(ssid).setWpa2Passphrase(pwd).build();
+            android.net.NetworkRequest req = new android.net.NetworkRequest.Builder()
+                    .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                    .removeCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .setNetworkSpecifier(spec).build();
+            final android.net.ConnectivityManager cm =
+                    (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            dashCm = cm;
+            final android.net.ConnectivityManager.NetworkCallback cb =
+                    new android.net.ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(final android.net.Network net) {
+                    dashWifiNet = net;
+                    try { cm.bindProcessToNetwork(net); } catch (Throwable t) {
+                        line("· 进程网络没绑上：" + t);
+                    }
+                    line("· 热点已连上，正在验仪表端口…");
+                    new Thread(new Runnable() {
+                        @Override public void run() {
+                            String self = null;
+                            for (int i = 0; i < 10 && self == null; i++) {
+                                self = ipv4Of(cm, net);
+                                if (self == null) {
+                                    try { Thread.sleep(300); } catch (Throwable ignored) { }
+                                }
+                            }
+                            final String selfIp = self;
+                            final int port = selfIp == null ? 0 : probeDashPorts(Proto.gatewayOf(selfIp));
+                            ui.post(new Runnable() {
+                                @Override public void run() {
+                                    if (selfIp == null) {
+                                        line("· 热点连上了但没拿到 IPv4");
+                                    } else {
+                                        String gw = Proto.gatewayOf(selfIp);
+                                        dashSelfIp = selfIp;
+                                        if (port > 0) {
+                                            line("· 本机 " + selfIp + " → 仪表 " + gw + " 端口 " + port
+                                                    + " 通 → 走热点这条路投屏");
+                                            p2pReady = true;
+                                            foundHost = gw;
+                                            if (ipField != null) ipField.setText(gw);
+                                            wifiJoinBusy = false;
+                                            bootAutoDone = true;
+                                            doStartAll();
+                                            return;
+                                        }
+                                        line("· 本机 " + selfIp + " → " + gw + " 的 "
+                                                + Proto.DASH_PROBE_PORTS.length + " 个仪表端口还是全不通");
+                                    }
+                                    releaseDashWifi();
+                                    if (onFail != null) {
+                                        line("· 热点这条路不通 → 改走 Wi‑Fi Direct");
+                                        onFail.run();
+                                    }
+                                }
+                            });
+                        }
+                    }, "dashwifi").start();
+                }
+
+                @Override public void onUnavailable() {
+                    ui.post(new Runnable() {
+                        @Override public void run() {
+                            line("· 热点「" + ssid + "」连不上（仪表没开热点 / 密码不对 / 系统拦了）");
+                            releaseDashWifi();
+                            if (onFail != null) {
+                                line("· 改走 Wi‑Fi Direct");
+                                onFail.run();
+                            }
+                        }
+                    });
+                }
+
+                @Override public void onLost(android.net.Network net) {
+                    ui.post(new Runnable() {
+                        @Override public void run() { line("· 仪表热点掉了"); }
+                    });
+                }
+            };
+            dashWifiCb = cb;
+            cm.requestNetwork(req, cb, 20000);
+            line("· 已发出热点连接请求，最多等 20 秒");
+        } catch (Throwable t) {
+            line("· 热点连接发起失败：" + t + " → 直接走 Wi‑Fi Direct");
+            wifiJoinBusy = false;
+            if (onFail != null) onFail.run();
+        }
+    }
 
     private void doDirect() { doDirect(false); }
 
@@ -2273,8 +2412,9 @@ public class MainActivity extends Activity implements Net.Log {
             if (guess == null) return false;
             // 8.111：网段对不代表网关就是仪表。必须以"端口真的通"为准，
             // 否则遇到残留 P2P 组（192.168.13.x 但组主早没了）会一直连一个死地址、还不去组网。
-            // 还没探测过就先同步探一次（只有第一次开投时才花这 1~3 秒）
-            if (gwPortHitAt == 0) {
+            // 没探过、换了网关、或结果过期，就先同步探一次（只有起投时花这 1~3 秒）
+            if (gwPortHitAt == 0 || !guess.equals(gwPortHost)
+                    || System.currentTimeMillis() - gwPortHitAt > 60000) {
                 int p = probeDashPorts(guess);
                 gwPortHit = p; gwPortHitAt = System.currentTimeMillis(); gwPortHost = guess;
                 line("· 起投前先验网关 " + guess + "：" + (p > 0 ? "端口 " + p + " 通" : "5 个端口全不通"));
@@ -3193,8 +3333,11 @@ public class MainActivity extends Activity implements Net.Log {
             Toast.makeText(this, "已识别并复制密码 " + pwd + "，去连 " + ssid, Toast.LENGTH_LONG).show();
         } catch (Exception ignored) {
         }
-        line("扫码完成 → 自动接着走 Wi‑Fi Direct 直连，组网成功即开投屏");
-        ui.postDelayed(new Runnable() { @Override public void run() { doDirect(true); } }, 500);
+        line("扫码完成 → 先连仪表热点，端口通了直接开投；热点不通再走 Wi‑Fi Direct");
+        final String fSsid = ssid, fPwd = pwd;
+        ui.postDelayed(new Runnable() { @Override public void run() {
+            joinDashHotspot(fSsid, fPwd, new Runnable() { @Override public void run() { doDirect(true); } });
+        } }, 500);
     }
 
     private static final String PREF_DASH = "dash_identity";
