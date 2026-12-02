@@ -2428,9 +2428,25 @@ public class MainActivity extends Activity implements Net.Log {
             boolean verified = gwPortHit > 0 && guess.equals(gwPortHost)
                     && System.currentTimeMillis() - gwPortHitAt < 60000;
             if (!verified) {
-                line("· 本机在 " + self + "（网关 " + guess + "），但 " + Proto.DASH_PROBE_PORTS.length
-                        + " 个仪表端口全不通 → 不认这个网段，改走 Wi‑Fi Direct 组网（残留组会被拆掉）");
-                return false;
+                // 8.119：15:44 那轮就死在这。手机已经在 P2P 组里（192.168.13.20，组主 192.168.13.1），
+                // 但仪表不是常驻服务端：它要等我们开监听才反连，所以"端口全不通"根本不是死组的证据。
+                // 以前一律判死组去拆组重连，结果 removeGroup 报 wifi 正忙拆不掉、connect 又因为组已存在
+                // 拿不到回调 → 卡在那儿一动不动。P2P 客户端地址就说明组是活的，先复用开监听。
+                if (self.startsWith("192.168.13.")) {
+                    line("· 本机在 P2P 客户端地址 " + self + "，网关 " + guess + "，仪表端口还没开——"
+                            + "仪表是等我们开监听才反连的，先复用这个组直接开（15 秒 0 台仪表连入再拆组重连）");
+                    gw = guess;
+                    ui.postDelayed(new Runnable() { @Override public void run() {
+                        if (Rig.roundNo > 0 || (rig != null && rig.ctrlClients() + rig.dataClients() > 0)) return;
+                        line("· 复用的组 15 秒内 0 台仪表连入 → 确认是死组，拆掉重新组网");
+                        stopRig();
+                        doDirect(true);
+                    } }, 15000);
+                } else {
+                    line("· 本机在 " + self + "（网关 " + guess + "），但 " + Proto.DASH_PROBE_PORTS.length
+                            + " 个仪表端口全不通 → 不认这个网段，改走 Wi‑Direct 组网（残留组会被拆掉）");
+                    return false;
+                }
             }
             gw = guess;
             line("· 本机已在仪表网段（" + self + "），网关 " + gw + " 端口 " + gwPortHit
