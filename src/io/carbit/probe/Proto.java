@@ -166,7 +166,8 @@ public final class Proto {
     /** 按扫码得到的 modelid 认车型（认不出就如实显示未知）。 */
     public static String modelName(String modelId) {
         if (modelId == null) return "未知车型";
-        if ("37604".equals(modelId)) return "无极 250GT（2024/25 款，热点 VOGE-5G-）";
+        // 37604 不是 250GT 专属：SR4 Max 的码也是 37604（2026-12-02 实测），这台只是"咕咕行平台车机"的公共 modelid
+        if ("37604".equals(modelId)) return "无极 咕咕行车机（37604，热点 VOGE-5G-；250GT/SR4 Max 共用）";
         if ("45103".equals(modelId)) return "无极 DS625X（VOGE-）";
         return "未登记车型(" + modelId + ")";
     }

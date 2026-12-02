@@ -3440,6 +3440,7 @@ public class MainActivity extends Activity implements Net.Log {
         final boolean hotspotFirst = false;
         hotspotTried = false;
         if (hasMac) line("· 热点兜底时会用码里的 MAC 锁 BSSID；P2P 仍然优先");
+        else line("· 这张码没带 mac（部分批次没有）→ 热点兜底只能按 SSID 连，无 BSSID 锁定");
         // 8.129：码内自洽校验 —— 厂商用 MAC 末四位当 SSID 后缀（13d1/b98c 都对得上），
         // 不一致说明这张码贴错车或者扫串了。
         if (hasMac) {
