@@ -1448,6 +1448,43 @@ public final class Rig {
                 + "}";
     }
 
+    /** 8.137：读一段没有帧头的 JSON（首 16 字节已在 hdr 里），按 {} 层级配平，最多 8KB。 */
+    private static byte[] readHeaderlessJson(java.io.InputStream in, byte[] hdr) throws java.io.IOException {
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        bo.write(hdr, 0, 16);
+        int depth = 0;
+        boolean inStr = false, esc = false;
+        for (byte b : hdr) {
+            int ch = b & 0xFF;
+            if (inStr) {
+                if (esc) esc = false;
+                else if (ch == '\\') esc = true;
+                else if (ch == '"') inStr = false;
+            } else {
+                if (ch == '"') inStr = true;
+                else if (ch == '{') depth++;
+                else if (ch == '}') { depth--; if (depth == 0) return bo.toByteArray(); }
+            }
+        }
+        byte[] one = new byte[1];
+        while (bo.size() < 8192) {
+            int r = in.read(one);
+            if (r <= 0) return null;
+            bo.write(one[0]);
+            int ch = one[0] & 0xFF;
+            if (inStr) {
+                if (esc) esc = false;
+                else if (ch == '\\') esc = true;
+                else if (ch == '"') inStr = false;
+            } else {
+                if (ch == '"') inStr = true;
+                else if (ch == '{') depth++;
+                else if (ch == '}') { depth--; if (depth == 0) return bo.toByteArray(); }
+            }
+        }
+        return null;
+    }
+
     private void pxcReverseSession(Socket c) {
         try {
             java.io.InputStream in = c.getInputStream();
@@ -1458,6 +1495,7 @@ public final class Rig {
             long lastStatus = 0;
             long t0 = lastBeat;
             boolean alive = false;
+            boolean headerlessLogged = false;
             int kaBeat = 0, kaStat = 0;
             while (running && !c.isClosed()) {
                 // 只在拿到能力 JSON 之后才喂心跳；握手前多发一个字节都可能被对端当协议错直接掐
@@ -1501,12 +1539,29 @@ public final class Rig {
                 int cmd = le32(hdr, 0);
                 int total = le32(hdr, 4);
                 int magic = le32(hdr, 8);
+                byte[] body;
                 if ((cmd ^ total) != magic || total < 16 || total > 262144) {
-                    log.line("[PXC反连] 头异常 cmd=" + cmd + " total=" + total);
-                    break;
+                    // 8.137：车机偶尔把能力 JSON 不带帧头直接吐出来（首字节就是 '{'）。
+                    // 12-02 23:00 那 8 个会话全是我们自己在这里 break 掉的：断一次它重连一次，
+                    // 越连越密，仪表始终走不到 0x20000，屏幕上自然什么都没有。
+                    if ((hdr[0] & 0xFF) == '{') {
+                        if (!headerlessLogged) {
+                            headerlessLogged = true;
+                            log.line("[PXC反连] 无帧头 JSON（首16B " + Proto.hex(hdr) + "）→ 按能力 JSON 收，不断会话");
+                        }
+                        byte[] js = readHeaderlessJson(in, hdr);
+                        if (js == null) break;
+                        cmd = 0x00010010;
+                        body = js;
+                        total = js.length + 16;
+                    } else {
+                        log.line("[PXC反连] 头异常 cmd=" + cmd + " total=" + total + " hex=" + Proto.hex(hdr));
+                        break;
+                    }
+                } else {
+                    body = new byte[total - 16];
+                    if (body.length > 0 && !readFully(in, body, body.length)) break;
                 }
-                byte[] body = new byte[total - 16];
-                if (body.length > 0 && !readFully(in, body, body.length)) break;
 
                 if (++rvsFrames <= 8) {
                     StringBuilder sb = new StringBuilder("[PXC反连] 帧#" + rvsFrames + " cmd=0x")

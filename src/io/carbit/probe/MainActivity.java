@@ -4776,6 +4776,26 @@ public class MainActivity extends Activity implements Net.Log {
                 + "｜" + net + "｜" + doze);
     }
 
+    /** 8.137：荣耀的后台冻结优先级比前台服务还高。12-02 23:00 那轮实测进程被冻了 12 秒、31 秒各一次，
+     *  仪表侧会话全被拖死、RV 通道一次都没开。这里开投屏时顺手申请一次「忽略电池优化」，
+     *  用户点一下「允许」就再也不冻；被拒也只记一行，不影响投屏。 */
+    private void ensureBatteryWhitelist() {
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+            if (pm == null) return;
+            boolean ok = pm.isIgnoringBatteryOptimizations(getPackageName());
+            line("· 省电白名单：" + (ok ? "已在白名单" : "未加白名单 → 拉起系统授权页，请点「允许」"));
+            if (ok) return;
+            android.content.Intent i = new android.content.Intent(
+                    android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            i.setData(android.net.Uri.parse("package:" + getPackageName()));
+            i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable t) {
+            line("· 省电白名单：申请失败（" + t + "），请手动到 设置→应用→极享→耗电管理 允许后台活动");
+        }
+    }
+
     private void startKeepAlive() {
         try { startForegroundService(new android.content.Intent(this, KeepAliveService.class)); }
         catch (Throwable t) { startService(new android.content.Intent(this, KeepAliveService.class)); }
@@ -4977,6 +4997,7 @@ public class MainActivity extends Activity implements Net.Log {
         H264Preview p = ensurePreview();
         if (p == null) line("· 本次不开本机预览（预览按钮处于关闭状态）");
         startKeepAlive();   // 锁屏后继续推流：前台服务 + WakeLock
+        ensureBatteryWhitelist();   // 8.137：没进省电白名单就拉一次授权页
         final FakeHu fh = new FakeHu();
         fh.setPreview(previewOn ? preview : null);
         if (rig != null && rig.isRunning()) fh.setRig(rig);
