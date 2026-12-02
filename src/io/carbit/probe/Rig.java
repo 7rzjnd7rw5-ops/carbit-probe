@@ -1028,6 +1028,7 @@ public final class Rig {
                 try { c.setSoTimeout(1200); } catch (Throwable ignored) { }
                 pxcRvsSock = c;
                 rvsSocks.add(c);
+                P2p.noteDashAlive();
                 log.line("★★ [PXC反连] 仪表连入 " + c.getInetAddress().getHostAddress()
                         + "（本轮第 " + (++rvsSessionNo) + " 次会话）");
                 new Thread(new Runnable() { @Override public void run() { pxcReverseSession(c); } }, "pxcrvs-sess").start();
@@ -1085,6 +1086,7 @@ public final class Rig {
                                 }
                                 if (cmd == 0x0072) {
                                     rvReqCount++;
+                                    P2p.noteDashAlive();   // 8.123：仪表在拉帧 = 组活着，别被超时定时器拆掉
                                     if (rvReqCount == 1 || rvReqCount % 120 == 0) {
                                         log.line("   [" + port + "] cmd=0x0072 拉帧 #" + rvReqCount);
                                     }

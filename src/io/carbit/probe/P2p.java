@@ -103,6 +103,10 @@ public class P2p {
     }
 
     private static volatile boolean connectedOnce;
+    /** 8.123：仪表最近一次连进来/拉帧的时刻。只要这个还在跳，组就是活的，超时定时器绝不许拆。 */
+    private static volatile long lastDashAliveMs;
+    public static void noteDashAlive() { lastDashAliveMs = System.currentTimeMillis(); }
+    public static boolean dashAliveRecently() { return lastDashAliveMs > 0 && System.currentTimeMillis() - lastDashAliveMs < 8000; }
 
     // 8.118：connectOnce 挂的「10 秒没回调就拆组」定时器。以前组网成功后没取消，
     // 到点照样 removeGroup，把已经跑起来的投屏一把拆掉（15:39:02 那轮就是这么断的）。
@@ -281,6 +285,13 @@ public class P2p {
             @Override public void run() {
                 if (connectedOnce) {                 // 8.118：组已经成了，这条定时器不该再动手
                     cbo.log("· 超时定时器到点，但组网已成功 → 不动组");
+                    return;
+                }
+                // 8.123：组网回调可能因为"手机本来就还在旧组里"而永远不来，可仪表已经连进 10920/10921 了。
+                // 16:43 那轮就是这么被拆掉的：推了 232 帧好好的，10 秒定时器一到 removeGroup，画面立刻断。
+                if (dashAliveRecently()) {
+                    cbo.log("· 超时定时器到点，但 8 秒内有仪表连入/拉帧 → 视为组已成立，不动组");
+                    connectedOnce = true;
                     return;
                 }
                 if (tries[0] >= 3) {
