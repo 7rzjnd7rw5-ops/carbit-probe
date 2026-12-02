@@ -192,7 +192,7 @@ public final class Rig {
         // 17:51 那份日志就是这样白起了一次转码（而且转码 4 秒编出 0 帧）。
         // 8.115：厂商（CarWith）要是后来真按仪表尺寸出流了，把转码关掉回点对点透传 ——
         // 少一次解码+重编，画质也是原样，功耗低一截。这是“能点对点就透传”的反向兑现。
-        if (txMode && sizeKnown && !sizeMismatch) {
+        if (txMode && sizeKnown && !sizeMismatch && !brForceTx) {
             txMode = false;
             Transcode.stop();
             if (slog != null) slog.line("· 厂商已按 " + dw + "x" + dh + " 出流 → 关掉转码，回到点对点透传");
@@ -303,6 +303,11 @@ public final class Rig {
     private static boolean txNoPushLogged;
     /** 8.115：尺寸不符时是否已经补要过厂商尺寸（只补一次，别把厂商那边刷保守）。 */
     private static boolean vendorReReq;
+    /** 8.121：码率自动挡。透传时码率由 CarWith 定，我们改不了，只能量；量出来明显不够就主动转码自己编。 */
+    private static long rvBytesAt, rvBrAt, brLowMs;
+    private static int brAutoTried, brLastKbps;
+    /** 8.121：为了让码率上去才起的转码，尺寸即使点对点也不许被"回透传"那条判据关掉。 */
+    private static volatile boolean brForceTx;
     private static long rvTxFrames;
 
     /** 转码通路出来的帧回灌到同一条待取队列，仪表那边完全感知不到模式差别。 */
@@ -543,6 +548,43 @@ public final class Rig {
                     + (rvSent * 1000 / Math.max(1, now2 - rvStartAt)) + "fps ｜ 近 5s 等新帧 "
                     + (dWait / dN) + "ms 均值，等到 " + dFresh + " 次，重复 " + (dN - dFresh) + " 次 ｜ 等新帧上限="
                     + RV_REPEAT_AFTER_MS + "ms ｜ 缓冲 " + dShow + " 帧" + (rvDepthAuto ? "（自动）" : "（手动）"));
+            // 8.121 码率体检：转码时把队列深度递给自动挡；透传时只能量（CarWith 的码率我们改不了）。
+            int wantKbps = rvBitrate / 1000;
+            long dBytes = rvBytes - rvBytesAt;
+            int realKbps = (int) (dBytes * 8 / dt);
+            rvBytesAt = rvBytes;
+            brLastKbps = realKbps;
+            if (txMode) {
+                Transcode.linkStat(rvQ.size());
+            } else {
+                if (log != null) log.line("   [码率] 透传实测 " + realKbps + "kbps（CarWith 决定，仪表要 "
+                        + wantKbps + "kbps ｜ 队列 " + rvQ.size() + "）");
+                if (wantKbps > 0 && realKbps > 0 && realKbps < wantKbps * 7 / 10 && rvSent > 150) brLowMs += dt;
+                else brLowMs = 0;
+                // 连续 12 秒都不到仪表要求的七成 → 起一次转码自己按仪表码率重编（每轮只一次，失败就回落透传）
+                if (brLowMs >= 12000 && brAutoTried < 1) {
+                    brAutoTried++;
+                    final int sw = H264Preview.videoW(0), sh = H264Preview.videoH(0);
+                    final int tw = FakeHu.targetW, th = FakeHu.targetH;
+                    final Net.Log lg3 = log;
+                    if (lg3 != null) lg3.line("   · 码率自动挡：透传只有 " + realKbps + "kbps，不到仪表要的 "
+                            + wantKbps + "kbps → 切转码，按仪表码率重编（不行会自动退回透传）");
+                    if (sw > 0 && sh > 0 && tw > 0 && th > 0) {
+                        new Thread(new Runnable() { @Override public void run() {
+                            Transcode.setCsd(lastPs());
+                            Transcode.setSrcSize(sw, sh);
+                            if (Transcode.start(tw, th, rvBitrate > 0 ? rvBitrate : 4194304, lg3)) {
+                                brForceTx = true;
+                                txMode = true;
+                                if (lg3 != null) lg3.line("   · 码率自动挡已接管：转码 " + tw + "x" + th + " @"
+                                        + (rvBitrate / 1000) + "kbps 起，之后每 5 秒按队列自动升/降");
+                            } else if (lg3 != null) {
+                                lg3.line("   × 码率自动挡起不来 → 保持透传，画面照旧（只是仍偏软）");
+                            }
+                        } }, "br-auto-tx").start();
+                    }
+                }
+            }
             rvWaitMsSum = 0; rvWaitN = 0; rvFreshReplies = 0; rvPaceAt = now2;
         }
         if (car == null && rvLastOut != null) {
@@ -802,6 +844,7 @@ public final class Rig {
         // 8.53：转码模式在这时候把编解码器拉起来，尺寸先用仪表要求的 1024x608
         rvTxFrames = 0;
         txAutoTry = 0; txWaitLogged = false; sizeUnknownLogged = 0; txNoPushLogged = false; vendorReReq = false;
+        rvBytesAt = 0; rvBrAt = 0; brLowMs = 0; brAutoTried = 0; brLastKbps = 0; brForceTx = false;
         if (txMode) {
             // 8.72：尺寸优先用仪表在 RV_CONFIG_CAPTURE 里要的，没有才退回配置/默认值
             int w = FakeHu.targetW > 0 ? FakeHu.targetW : (cfgW > 0 ? cfgW : 1024);

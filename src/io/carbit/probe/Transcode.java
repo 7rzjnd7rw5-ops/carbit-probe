@@ -38,12 +38,25 @@ public final class Transcode {
     private static byte[] csdHead;
     private static Net.Log log;
     private static final MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+    /** 8.121：码率自动挡。curKbps 是当前真正在用的码率，autoLo/autoHi 是这轮允许自动调的上下限。 */
+    private static volatile int curKbps = 2621;
+    private static volatile int autoLo = 1500, autoHi = 6000;
+    /** 8.121：Rig 每 5 秒把待推队列深度递进来，自动挡靠它判断"链路还吃不吃得下"。 */
+    private static volatile int linkQ = -1;
+    private static volatile int brUp = 0, brDown = 0;   // 累计升/降次数，给日志和排查用
+    private static long statBytes, outBytes;
     /** 8.103：每一路转码的代号。旧 drain 线程拿旧代号回来时报错，不许再把新一路打死。 */
     private static int gen;
     /** 8.103：这一路起来的时刻（纳秒），给解码器 PTS 用真实时间，不再用 帧号/fps 推算。 */
     private static long startNs;
 
     public static boolean isOn() { return ok; }
+
+    /** 8.121：当前编码码率（kbps）。 */
+    public static int curKbps() { return curKbps; }
+
+    /** 8.121：透传给自动挡看的链路状态——待推队列里还有几帧没被仪表拉走。 */
+    public static void linkStat(int queueDepth) { linkQ = queueDepth; }
 
     public static int curW() { return width; }
 
@@ -128,6 +141,12 @@ public final class Transcode {
             dec.configure(dff, decOutSurface, null, 0);
             dec.start();
 
+            curKbps = bitrate / 1000;
+            // 自动挡范围：下不低过仪表要求的一半（再低就真糊了），上不超过 1.5 倍且封顶 8000kbps。
+            // 仪表一般报 4194304，落下来就是 2098~6291kbps 的可用区间。
+            autoLo = Math.max(1000, curKbps * 6 / 10);
+            autoHi = Math.min(8000, Math.max(curKbps * 3 / 2, curKbps + 800));
+            brUp = 0; brDown = 0;
             fedFrames = 0; outFrames = 0; dropIn = 0; decOut = 0; csdHead = null;
             startedAt = System.currentTimeMillis(); sawFormat = false;
             startNs = System.nanoTime();
@@ -256,6 +275,22 @@ public final class Transcode {
         } catch (Throwable ignored) { }
     }
 
+    /** 8.121：热改编码码率。setParameters 在 8.x 各厂商编码器上都支持，失败就把码率打回去，绝不抛。 */
+    private static boolean applyBitrate(int kbps) {
+        if (enc == null) return false;
+        try {
+            Bundle b = new Bundle();
+            b.putInt(MediaFormat.KEY_BIT_RATE, kbps * 1000);
+            enc.setParameters(b);
+            curKbps = kbps;
+            return true;
+        } catch (Throwable t) {
+            if (log != null) log.line("   × 码率自动挡改不动（" + t.getClass().getSimpleName() + "）→ 保持 " + curKbps + "kbps");
+            autoLo = curKbps; autoHi = curKbps;   // 这台机子改不了就别每 5 秒撞一次
+            return false;
+        }
+    }
+
     private static void drainLoop(int g) {
         while (running && g == gen) {
             try {
@@ -280,10 +315,29 @@ public final class Transcode {
                 if (log != null && now - lastStatAt >= 5000) {
                     long dFed = fedFrames - statFed, dOut = outFrames - statOut,
                             dDec = decOut - statDec, dDrop = dropIn - statDrop;
+                    // 8.121 自动挡：先量出这 5 秒的实际码率，再看队列判断升降。
+                    long dBytes = outBytes - statBytes;
+                    int realKbps = (int) (dBytes * 8 / 5 / 1000);
+                    int q = linkQ;
+                    int next = curKbps;
+                    if (q >= 6) next = curKbps * 8 / 10;                  // 仪表拉不动了，先降码率换流畅
+                    else if (q >= 0 && q <= 1 && realKbps > curKbps * 8 / 10) next = curKbps * 12 / 10;  // 队列空、码率确实吃满了，加档
+                    next = Math.max(autoLo, Math.min(autoHi, next));
+                    if (Math.abs(next - curKbps) >= 100) {
+                        final int old = curKbps;
+                        if (applyBitrate(next)) {
+                            if (next > old) brUp++; else brDown++;
+                            log.line("   ⇄ 码率自动挡：" + old + " → " + next + "kbps（实测 " + realKbps
+                                    + "kbps / 队列 " + (q < 0 ? "?" : String.valueOf(q))
+                                    + " / 范围 " + autoLo + "~" + autoHi + "）");
+                        }
+                    }
                     log.line("   ⇄ 转码：5s 内 喂 " + dFed + " / 解出 " + dDec + " / 编出 " + dOut
                             + " / GPU缩放 " + (gl == null ? 0 : gl.frameCount()) + " 帧"
-                            + " / 入口丢 " + dDrop + "（累计 " + fedFrames + "→" + outFrames + "）");
+                            + " / 入口丢 " + dDrop + "（累计 " + fedFrames + "→" + outFrames + "，"
+                            + curKbps + "kbps 基准 " + realKbps + "kbps 实测）");
                     statFed = fedFrames; statOut = outFrames; statDec = decOut; statDrop = dropIn;
+                    statBytes = outBytes;
                     lastStatAt = now;
                 }
                 int i = enc.dequeueOutputBuffer(info, 300);   // 8.103：2000ms 太长，stop 的 join 永远等不到它退出
@@ -313,6 +367,7 @@ public final class Transcode {
                 boolean key = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
                 enc.releaseOutputBuffer(i, false);
                 outFrames++;
+                outBytes += info.size;
                 // 8.114：还没拿到编码器自己的参数集时，关键帧一律不发。
                 // 否则 Rig 会按“关键帧没带 SPS”去补 CarWith 那份源尺寸 SPS，仪表解码器又会被拽回源尺寸。
                 if (key && csdHead == null) continue;
