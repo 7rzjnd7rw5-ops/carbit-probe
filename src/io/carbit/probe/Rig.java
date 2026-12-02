@@ -1398,11 +1398,15 @@ public final class Rig {
         // 变的只有 package / versionCode / 指纹；其余字段与咕咕行一字不差，免得同时改多个变量。
         boolean qj = "37603".equals(Proto.DASH_MODEL_ID);
         String pkg = qj ? "com.qianjiang.ranyoumotorcycle" : "com.caigetuxun.app.gugu";
-        String verCode = qj ? "872" : "50";
+        // 8.139：872 是当初的猜测值。12-03 从 K80 上拉真机 APK 反编译确认：
+        // 钱江智行真身是 versionName=6.9.2 / versionCode=7803；指纹由
+        // AppUtil.getAboutVersionInfo 拼成 "V:<ver>(<code>)-<buildHash>-<env>"，
+        // buildHash 默认空、env 枚举是 ONLINE，所以真值就是 V:6.9.2(7803)--ONLINE。
+        String verCode = qj ? "7803" : "50";
         String token = "0";
         String pub = rsaPubKey();
         String enc = rsaEncHuid();
-        String fp = qj ? "\"appVersionFingerPrint\":\"V:6.9.3(872)-qj-release\","
+        String fp = qj ? "\"appVersionFingerPrint\":\"V:6.9.2(7803)--ONLINE\","
                 : "\"appVersionFingerPrint\":\"V:1.3.4(50)-voge-release\",";
         String sf = "128";
         if (qj) {
