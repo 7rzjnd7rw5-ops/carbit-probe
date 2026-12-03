@@ -72,6 +72,10 @@ public class P2p {
     public static volatile String wantName = null;
     public static volatile String wantMac = null;
 
+    /** 8.141：P2P 优先开关（主界面那个「P2P 强制」）。开着时不因空扫认输，一直扫到有结果或上层叫停。 */
+    public static volatile boolean forceScan = false;
+    private static volatile boolean rediscoverScheduled;
+
     public interface Cb2 {
         void log(String s);
         void done(boolean ok, String msg);
@@ -220,14 +224,15 @@ public class P2p {
                                 if (scanStartMs == 0) scanStartMs = System.currentTimeMillis();
                                 emptyScans++;
                                 long el = System.currentTimeMillis() - scanStartMs;
-                                if (emptyScans >= 3 && el >= 8000) {
+                                if (!forceScan && emptyScans >= 3 && el >= 8000) {
                                     cbo.done(false, "连扫 " + emptyScans + " 次没发现仪表（" + (el / 1000)
                                             + "s）—— 这台车可能只广播热点、不在 P2P 里");
                                     return;
                                 }
                                 if (!noPeerHinted) {
                                     noPeerHinted = true;
-                                    cbo.log("没找到像仪表的目标，继续扫…（仪表没在广播 P2P：去仪表上重新进一次投屏/互联页，或熄火重启仪表）");
+                                    cbo.log("没找到像仪表的目标，继续扫…（仪表没在广播 P2P：去仪表上重新进一次投屏/互联页，或熄火重启仪表）"
+                                            + (forceScan ? "；P2P 强制模式下不会自己认输" : ""));
                                 }
                                 return;
                             }
@@ -344,7 +349,29 @@ public class P2p {
     private static void reallyDiscover(final WifiP2pManager mgr, final WifiP2pManager.Channel ch,
                                       final Cb2 cbo, final BroadcastReceiver rx, final Context app) {
         mgr.discoverPeers(ch, new WifiP2pManager.ActionListener() {
-            @Override public void onSuccess() { cbo.log("开始搜索 P2P 设备（约 10 秒）…"); }
+            @Override public void onSuccess() {
+                cbo.log("开始搜索 P2P 设备（约 10 秒）…");
+                // 8.141：强制模式下最常见的不是"扫到空列表"，而是"连一个 peers 回调都不来"——
+                // 12-03 08:14 那份就是这样，搜完一整段日志里一条「P2P 设备」都没有。
+                // 等窗口过去就再没机会了，所以每 6 秒 stopDiscovery + discoverPeers 再起一轮，最多补 4 轮。
+                if (!forceScan || rediscoverScheduled) return;
+                rediscoverScheduled = true;
+                final android.os.Handler h = new android.os.Handler(Looper.getMainLooper());
+                final int[] n = {0};
+                h.postDelayed(new Runnable() {
+                    @Override public void run() {
+                        if (!forceScan || connectedOnce || n[0] >= 4) { rediscoverScheduled = false; return; }
+                        n[0]++;
+                        cbo.log("· P2P 强制模式：第 " + n[0] + "/4 轮重扫（还没有 peers 回调）");
+                        try { mgr.stopPeerDiscovery(ch, new WifiP2pManager.ActionListener() {
+                            @Override public void onSuccess() { }
+                            @Override public void onFailure(int reason) { }
+                        }); } catch (Throwable ignored) { }
+                        try { mgr.discoverPeers(ch, null); } catch (Throwable ignored) { }
+                        h.postDelayed(this, 6000);
+                    }
+                }, 6000);
+            }
             @Override public void onFailure(int reason) {
                 if (reason == WifiP2pManager.P2P_UNSUPPORTED) {
                     try { app.unregisterReceiver(rx); } catch (Throwable ignored) { }

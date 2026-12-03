@@ -817,6 +817,7 @@ public class MainActivity extends Activity implements Net.Log {
         // 8.53：panel 早已不挂到界面上（见文件末尾那段注释），8.52 塞在 panel 里的切换按钮根本看不见。
         // 所以挪到主屏这条空胶囊带里——就在预览框下面、日志上面，一抬手就能按。
         try { silentHalfMode = getSharedPreferences("rig", MODE_PRIVATE).getBoolean("silentHalf", true); } catch (Throwable ignored) { }
+        try { p2pForce = getSharedPreferences("rig", MODE_PRIVATE).getBoolean("p2pForce", false); } catch (Throwable ignored) { }
         FakeHu.loadAudioMode(this);
         silentModeBtn = new Button(this);
         silentModeBtn.setAllCaps(false);
@@ -888,6 +889,27 @@ public class MainActivity extends Activity implements Net.Log {
         LinearLayout.LayoutParams txLp = new LinearLayout.LayoutParams(0, dp(34), 1f);
         txLp.leftMargin = dp(5);
         chipRow.addView(txModeBtn, txLp);
+
+        // 8.141：P2P 优先开关——自己确认过这台车能走 Wi‑Fi Direct 就打开，别让程序自动退去连热点。
+        p2pForceBtn = new Button(this);
+        p2pForceBtn.setAllCaps(false);
+        p2pForceBtn.setTextSize(11.5f);
+        p2pForceBtn.setPadding(0, 0, 0, 0);
+        p2pForceBtn.setMinHeight(0);
+        p2pForceBtn.setMinimumHeight(0);
+        p2pForceBtn.setBackground(roundBg(0xFF1B2430, 10, 0xFF2E3D4C));
+        refreshP2pBtn();
+        p2pForceBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+            p2pForce = !p2pForce;
+            try { getSharedPreferences("rig", MODE_PRIVATE).edit().putBoolean("p2pForce", p2pForce).apply(); } catch (Throwable ignored) { }
+            refreshP2pBtn();
+            line("· P2P 优先已" + (p2pForce ? "打开" : "关闭") + (p2pForce
+                    ? "：只走 Wi‑Fi Direct 组网，扫描失败也不会自动退去连仪表热点（最多连着重扫 3 轮）"
+                    : "：恢复老行为，P2P 走不通就退一步连仪表热点"));
+        } });
+        LinearLayout.LayoutParams pfLp = new LinearLayout.LayoutParams(0, dp(34), 1f);
+        pfLp.leftMargin = dp(5);
+        chipRow.addView(p2pForceBtn, pfLp);
 
         // 8.28：打字 / 试听 / 输出 / 坐标 / 触摸 五个胶囊全部删除，底部胶囊条不再放它们
         TextView[] chips = { };
@@ -1898,6 +1920,11 @@ public class MainActivity extends Activity implements Net.Log {
     private Button bufDepthBtn;
     private boolean txStreamMode = false;    // 8.53：推流方式——false=透传(CarWith 帧原样转发) / true=转码(解到 Surface 再重编)
     private Button txModeBtn;
+    // 8.141：P2P 优先开关。默认关＝保持老行为（P2P 走不通就退连仪表热点）；
+    // 自己确认过这台车能走 Wi‑Fi Direct，就打开它，只走 P2P，扫描失败也不自动退热点。
+    private boolean p2pForce = false;
+    private Button p2pForceBtn;
+    private int p2pForceTries;
     private long silentObserveAt;
     private boolean silentGaveUp;
     private boolean localStallSeen;   // 8.100：仪表停拉的同时 CarWith 也断帧（多半是本机卡顿）
@@ -2159,8 +2186,10 @@ public class MainActivity extends Activity implements Net.Log {
             line("先用“附近设备/位置”权限，才能做 Wi‑Fi Direct 搜索。");
             return;
         }
+        p2pForceTries = 0;
+        P2p.forceScan = p2pForce;
         line("");
-        line("=== Wi‑Fi Direct 直连仪表（不切热点、不影响手机流量） ===");
+        line("=== Wi‑Fi Direct 直连仪表（不切热点、不影响手机流量）" + (p2pForce ? "【P2P 强制】" : "") + " ===");
         if (P2p.wantName != null || P2p.wantMac != null) {
             line("目标：name=" + P2p.wantName + " mac=" + P2p.wantMac + "（来自扫码）");
         } else {
@@ -2177,6 +2206,25 @@ public class MainActivity extends Activity implements Net.Log {
                     line("直连失败：" + msg);
                     p2pReady = false;
                     setRun("✗ Wi‑Fi Direct 直连失败", C_BAD);
+                    // 8.141：开关打开时不吃"退热点"这条兜底，连着再扫几轮；关着就走老路。
+                    if (p2pForce) {
+                        p2pForceTries++;
+                        if (p2pForceTries <= 3) {
+                            final boolean t2 = wanted;
+                            line("· P2P 强制模式：第 " + p2pForceTries + "/3 轮扫描失败（" + msg
+                                    + "）→ 4 秒后重扫，不退热点");
+                            ui.postDelayed(new Runnable() { @Override public void run() {
+                                directBusy = false;
+                                doDirect(t2);
+                            } }, 4000);
+                            return;
+                        }
+                        p2pForceTries = 0;
+                        line("· P2P 强制模式：连扫 3 轮都没成 → 不再自动退回热点，"
+                                + "要连热点请在「设置 → WLAN」手动连 " + Proto.DASH_SSID);
+                        setRun("✗ P2P 强制模式没扫到仪表", C_BAD);
+                        return;
+                    }
                     if (wanted && !hotspotTried) {
                         hotspotTried = true;
                         line("· P2P 走不通 → 退一步连仪表热点（" + Proto.DASH_SSID + "）再试");
@@ -2184,6 +2232,7 @@ public class MainActivity extends Activity implements Net.Log {
                     }
                     return;
                 }
+                p2pForceTries = 0;
                 line("组网成功：" + msg);
                 String ip = msg.contains("组主地址 ") ? msg.substring(msg.lastIndexOf(' ') + 1) : null;
                 if ((ip == null || !ip.contains(".")) && msg.contains("已有组")) {
@@ -2752,6 +2801,13 @@ public class MainActivity extends Activity implements Net.Log {
         if (silentModeBtn == null) return;
         silentModeBtn.setText("静默恢复：" + (silentHalfMode ? "半重连（点切换）" : "全量重连（点切换）"));
         silentModeBtn.setTextColor(silentHalfMode ? 0xFF7FD1A0 : 0xFFD9A441);
+    }
+
+    /** 8.141：把当前 P2P 策略刷到按钮上 */
+    private void refreshP2pBtn() {
+        if (p2pForceBtn == null) return;
+        p2pForceBtn.setText(p2pForce ? "P2P 强制" : "P2P 自动");
+        p2pForceBtn.setTextColor(p2pForce ? 0xFF7FB6E8 : 0xFF9AA4B2);
     }
 
     /** 8.100：主线程卡顿探针。日志里只会看到"卡了 7.7 秒"，看不到卡在哪；这里每 400ms 往主线程
