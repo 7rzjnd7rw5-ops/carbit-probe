@@ -393,25 +393,51 @@ public class FakeHu {
 
     private void loop() {
         try {
-            log("== 诱骗车机连接：目标 " + sourceName(SOURCE) + "，先用 CarLife 车机端协议拉起它");
+            // 8.143：措辞按当前目标走，不再一律写 CarWith；也不再说"先拉起再干别的"——
+            // 仪表那侧的 Rig 握手是独立线程，这边没拉起来也不影响它。
+            log("== 诱骗车机连接：目标 " + sourceName(SOURCE) + "，正在拉起它（它不出来就没有帧，仪表那边照常握手） ==");
             pullUp();
             Thread.sleep(800);
 
-            log("等待 Cmd 7240 监听 …");
+            log("等待 Cmd 7240 监听（" + sourceName(SOURCE) + " 起来后会自己连过来）…");
             // 8.101：按 CarMode 的做法，没连上就"边重试边重拉"——OPPO/vivo 的 Car+ 常常是
             // 被我方拉起后自己退到后台，只有反复把它带回前台才会去连 7240。6 秒节流在 pullUp 里。
+            // 8.143：以前 4 轮（约 27 秒）等不到就 running=false 整段收摊，之后你手动把车联点开
+            // 也没人再接，看着就像"握手中断了"。现在改成：一直等（1.2 秒一拍、重拉有 6 秒节流），
+            // 满 1 分钟只换提示词让你查"假车机到底有没有被拉起来"，满 5 分钟才真收。
             cmd = null;
-            for (int round = 1; round <= 4 && cmd == null; round++) {
-                if (round > 1) {
-                    log("· 7240 第 " + (round - 1) + " 轮没等到，重拉 " + sourceName(SOURCE) + " 再试（第 " + round + " 轮）");
+            long tWait0 = System.currentTimeMillis();
+            int round = 0;
+            boolean hinted60 = false;
+            long nextPullAt = tWait0 + 12000;   // 上面已经拉过一次，下一次重拉至少 12 秒后（别刷日志）
+            while (running && cmd == null) {
+                if (System.currentTimeMillis() >= nextPullAt) {
+                    round++;
+                    log("· 还在等 7240（已 " + ((System.currentTimeMillis() - tWait0) / 1000) + " 秒），正在拉起 "
+                            + sourceName(SOURCE) + " 再试（第 " + (round + 1) + " 次）");
                     pullUp();
+                    nextPullAt = System.currentTimeMillis() + 12000;
                     Thread.sleep(600);
                 }
                 cmd = connectWithRetry(P_CMD, 45, 150);
-            }
-            if (cmd == null) {
-                log("× 7240 始终不监听，失败：CarWith 没起来，或这台车的 CarWith 不按本机回环当车机");
-                running = false; return;
+                if (cmd != null) break;
+                long el = System.currentTimeMillis() - tWait0;
+                if (el >= 60000 && !hinted60) {
+                    hinted60 = true;
+                    log("⚠ 已等 " + (el / 1000) + " 秒还是没等到 7240：" + sourceName(SOURCE) + " 没被拉起来。");
+                    log("  仪表这边不受影响：PXC 会话与 10920/10921 已就绪，握手照走，只是没有帧可推。");
+                    log("  现在检查「假车机是否被拉起」：");
+                    log("  1) 手机上 " + sourceName(SOURCE) + " 有没有真的弹到前台（没弹 = startActivity 被系统后台启动限制拦了）");
+                    log("  2) 极享加进「省电白名单 / 自启动」，回来再看这一行；");
+                    log("  3) 手动点开一次 " + sourceName(SOURCE) + "，它起来后会自己回连 7240。");
+                    log("  · 这边会一直等到 5 分钟，不再自己放弃。");
+                }
+                if (el >= 300000) {
+                    log("× 已等 5 分钟仍没有 7240：" + sourceName(SOURCE) + " 一直没起来，本轮诱骗收工"
+                            + "（仪表握手不受影响；手动开一次车联再点「开始投屏」）");
+                    running = false; return;
+                }
+                Thread.sleep(1200);
             }
             log("√ 7240 已连上，继续连满 6 条");
             video = connectQuiet(P_VIDEO);
@@ -480,7 +506,7 @@ public class FakeHu {
             if (running) {
                 retryCount++;
                 if (retryCount > 8) {
-                    log("× 连续 8 次没建立稳定会话，停下；先确认 CarWith/CarLife 自身是不是正常连得上车机");
+                    log("× 连续 8 次没建立稳定会话，停下；先确认 " + sourceName(SOURCE) + " 自身是不是正常连得上车机");
                     running = false;
                 } else {
                     try { Thread.sleep(Math.min(1500L * retryCount, 6000L)); } catch (Throwable ignored) { }
@@ -642,17 +668,22 @@ public class FakeHu {
      *  在 OriginOS/ColorOS 上比"app context + NEW_TASK"更不容易被后台启动限制拦掉。 */
     public static volatile android.app.Activity curActivity;
 
+    private int pullTimes;   // 8.143：反复重拉时只第一次打完整清单，后面别刷屏
     private void pullUp() {
         String[][] list = candidates();
         String have = detectClients(ctx);
-        log("诱骗目标：" + sourceName(SOURCE) + "（本机已装：" + (have.isEmpty() ? "无" : have) + "）");
+        pullTimes++;
+        if (pullTimes == 1) {
+            log("诱骗目标：" + sourceName(SOURCE) + "（本机已装：" + (have.isEmpty() ? "无" : have) + "）");
+        }
         // 8.95：先看这台手机到底装没装，别拿 ActivityNotFound 一条条撞
         boolean anyInstalled = false;
         for (String[] c : list) {
             if (installed(ctx, c[0])) anyInstalled = true;
-            else log("· 未安装：" + c[0]);
+            else if (pullTimes == 1) log("· 未安装：" + c[0]);
         }
         if (!anyInstalled) {
+            if (pullTimes > 1) return;   // 已经报过一次，别每 12 秒重复
             log("× 这台手机没装 " + sourceName(SOURCE) + "（目标对应的包一个都没有）——先装一个："
                     + "百度 CarLife+ / 小米 CarWith / vivo 智能车载 / OPPO Car+");
             return;
@@ -660,7 +691,7 @@ public class FakeHu {
         // 8.101：进程在也可能没连 7240（Car+ 起完自己退后台），所以不 return，仍旧把它带回前台
         for (String[] c : list) {
             if (isRunningPkg(c[0])) {
-                log("· 手机端 " + c[0] + " 已在运行，仍把它带回前台再等它连 7240");
+                if (pullTimes == 1) log("· 手机端 " + c[0] + " 已在运行，仍把它带回前台再等它连 7240");
                 break;
             }
         }
