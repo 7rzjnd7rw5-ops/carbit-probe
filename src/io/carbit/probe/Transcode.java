@@ -315,27 +315,17 @@ public final class Transcode {
                 if (log != null && now - lastStatAt >= 5000) {
                     long dFed = fedFrames - statFed, dOut = outFrames - statOut,
                             dDec = decOut - statDec, dDrop = dropIn - statDrop;
-                    // 8.121 自动挡：先量出这 5 秒的实际码率，再看队列判断升降。
+                    // 8.140：自动挡整个拿掉。码率只按车机请求固定，全程不升降——
+                    // 8.121 的降档在 12-03 08:14 那轮里每降一次仪表就掉一次拉帧，代价远大于收益。
+                    // 下面只把实测码率打出来做对照（看编码器有没有撒谎），不再动参数。
                     long dBytes = outBytes - statBytes;
                     int realKbps = (int) (dBytes * 8 / 5 / 1000);
                     int q = linkQ;
-                    int next = curKbps;
-                    if (q >= 6) next = curKbps * 8 / 10;                  // 仪表拉不动了，先降码率换流畅
-                    else if (q >= 0 && q <= 1 && realKbps > curKbps * 8 / 10) next = curKbps * 12 / 10;  // 队列空、码率确实吃满了，加档
-                    next = Math.max(autoLo, Math.min(autoHi, next));
-                    if (Math.abs(next - curKbps) >= 100) {
-                        final int old = curKbps;
-                        if (applyBitrate(next)) {
-                            if (next > old) brUp++; else brDown++;
-                            log.line("   ⇄ 码率自动挡：" + old + " → " + next + "kbps（实测 " + realKbps
-                                    + "kbps / 队列 " + (q < 0 ? "?" : String.valueOf(q))
-                                    + " / 范围 " + autoLo + "~" + autoHi + "）");
-                        }
-                    }
                     log.line("   ⇄ 转码：5s 内 喂 " + dFed + " / 解出 " + dDec + " / 编出 " + dOut
                             + " / GPU缩放 " + (gl == null ? 0 : gl.frameCount()) + " 帧"
                             + " / 入口丢 " + dDrop + "（累计 " + fedFrames + "→" + outFrames + "，"
-                            + curKbps + "kbps 基准 " + realKbps + "kbps 实测）");
+                            + curKbps + "kbps 固定 实测 " + realKbps + "kbps / 队列 "
+                            + (q < 0 ? "?" : String.valueOf(q)) + "）");
                     statFed = fedFrames; statOut = outFrames; statDec = decOut; statDrop = dropIn;
                     statBytes = outBytes;
                     lastStatAt = now;
