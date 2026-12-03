@@ -55,6 +55,21 @@ fi
 "$BT/apksigner" sign --ks "$KS" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" \
   --ks-key-alias "$KS_ALIAS" --out "$ROOT/CarbitProbe.apk" aligned.apk
 
+# 8.159：出包后把签名证书指纹打出来，只做区分、不做拦截。
+# 背景：8.154~8.156 那三版是拿工作区里另一把 keystore-test.jks 签的（证书 1A:59…），
+# 8.150 及以前、8.157 之后是 keystore.jks（证书 E2:3D…）。包名 8.155 起统一成
+# io.carbit.launcher，同一包名换钥匙就装不上（签名不一致），所以必须一眼看出是哪种。
+CERT=$("$JDK_HOME/bin/keytool" -printcert -jarfile "$ROOT/CarbitProbe.apk" 2>/dev/null \
+        | awk '/SHA256:/{print $2; exit}')
+case "$CERT" in
+  E2:3D:C4:3B:C8:6F:5E:E6:FD:DA:33:7A:30:0B:89:70:14:01:99:33:E4:75:98:B2:F1:87:D8:10:44:7E:AC:AA)
+    echo "签名证书：$CERT  ← 正式钥匙（keystore.jks）" ;;
+  *)
+    echo "签名证书：$CERT  ← ⚠ 不是正式钥匙（正式是 E2:3D:C4:3B:…），"
+    echo "  这是测试签名（如 keystore-test.jks）。同包名换钥匙装不上去，"
+    echo "  真要装到已有正式版的手机上，得先卸载原包。" ;;
+esac
+
 echo
 echo "OK -> $ROOT/CarbitProbe.apk"
 ls -lh "$ROOT/CarbitProbe.apk"
