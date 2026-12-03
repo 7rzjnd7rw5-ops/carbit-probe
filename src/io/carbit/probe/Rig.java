@@ -1458,6 +1458,11 @@ public final class Rig {
      *  会话活 1.2 秒就断，仪表跟着撤掉 10921，永远是 0 帧）。现在把读超时当"它还没写完"，
      *  总体最多等 6 秒；超过就把已经收到的字节原样交出去（ok[0]=false），流位置不乱。 */
     private static byte[] readHeaderlessJson(java.io.InputStream in, byte[] hdr, boolean[] ok) throws java.io.IOException {
+        return readHeaderlessJson(in, hdr, ok, 6000);
+    }
+
+    /** 8.148：同上，但可指定总预算。0x103e0 授权校验那 34 字节要快进快出，不能用 6 秒。 */
+    private static byte[] readHeaderlessJson(java.io.InputStream in, byte[] hdr, boolean[] ok, long budgetMs) throws java.io.IOException {
         java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
         bo.write(hdr, 0, 16);
         int depth = 0;
@@ -1475,7 +1480,7 @@ public final class Rig {
             }
         }
         byte[] one = new byte[1];
-        long deadline = System.currentTimeMillis() + 6000;
+        long deadline = System.currentTimeMillis() + budgetMs;
         while (bo.size() < 8192) {
             int r;
             try {
@@ -1579,6 +1584,40 @@ public final class Rig {
                             log.line("★★ [PXC反连] 无帧头 0x10690 链路速率查询 → 已先回 0x10691 " + uj);
                         }
                         boolean[] hlOk = new boolean[1];
+                        // 8.148：0x103e0（CHECK_SN 授权校验）这条也是裸 body，不带帧头。
+                        // 12-03 13:45:33 首连成功后它吐的前 16B 是 7B 0A 09 22 73 6E 22 3A …，即
+                        // `{\n\t"sn":\t"SZ2J9B`——和 13:34 那次带帧头的 34B body 一字不差。
+                        // 我们却当成“能力 JSON”在等它配平，1.2 秒没回 0x201C0，仪表立刻撤掉 10920/10921，
+                        // 之后 14 次重连再没开过 RV。认出来就用 800ms 收完这段，马上回授权。
+                        boolean snAsk = new String(hdr, java.nio.charset.StandardCharsets.UTF_8).indexOf("\"sn\"") >= 0;
+                        if (snAsk && !usbAsk) {
+                            byte[] sj = readHeaderlessJson(in, hdr, hlOk, 800);
+                            String sn = grab(sj, "sn");
+                            if (sn == null || sn.length() == 0 || "?".equals(sn)) {
+                                sn = Proto.DASH_SN == null ? "" : Proto.DASH_SN;
+                            }
+                            String rj = "{\"isOk\":true,\"errCode\":0,\"errMsg\":\"\",\"id\":\"" + sn
+                                    + "\",\"client_set\":\"\"}";
+                            sendPxc(out, 0x000201C0, rj.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                            log.line("★★ [PXC反连] 无帧头 0x103e0 CHECK_SN sn=" + sn + " → 已回 0x201C0 授权通过");
+                            sendPxc(out, 0x00020480, "{\"page\":1}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                            log.line("[PXC反连] 已发 0x20480 JUMP_TO_CAR_PAGE page=1");
+                            if (!hlOk[0]) {
+                                // 没配平说明后面还有半截留在流里，不吞掉下一轮会被当成帧头读歪，直接断会话。
+                                // 这里最多再等 400ms 把这段尾巴读完（见到 } 就停），读不到也认了。
+                                long dl = System.currentTimeMillis() + 400;
+                                int extra = 0;
+                                try {
+                                    while (System.currentTimeMillis() < dl && extra < 256) {
+                                        int r = in.read();
+                                        if (r < 0 || r == '}') break;
+                                        extra++;
+                                    }
+                                } catch (java.io.IOException ignored) { }
+                                log.line("[PXC反连] 无帧头 0x103e0 只收到 " + sj.length + "B（未配平，已先按上面回复，尾部再收 " + extra + "B）");
+                            }
+                            continue;
+                        }
                         byte[] js = readHeaderlessJson(in, hdr, hlOk);
                         if (usbAsk) {
                             // 上面已经回过了，这段只是它 JSON 的剩余部分，不要再当能力 JSON 回 0x10011
