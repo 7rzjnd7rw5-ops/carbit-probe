@@ -774,7 +774,7 @@ public class MainActivity extends Activity implements Net.Log {
         });
 
         base.addView(pvWrap, pvLp);
-        pvWrapBox.setVisibility(View.GONE);   // 测试版隐藏投屏预览框
+        pvWrapBox.setVisibility(View.VISIBLE);   // 本机回环预览框（假车机取帧画面）
 
         // ── 功能胶囊挪到预览框外：一行五个，宽度均分，预览框里只留落点圈 ──
         chipRow = new LinearLayout(this);
@@ -969,7 +969,7 @@ public class MainActivity extends Activity implements Net.Log {
             row1.addView(b, lp);
             b.setOnClickListener(r1Act[c]);
         }
-        row1.setVisibility(View.GONE);   // 测试版隐藏预览/扫描行
+        row1.setVisibility(View.VISIBLE);   // 预览 / 扫描按钮行
         LinearLayout.LayoutParams r1lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         r1lp.topMargin = dp(4);
@@ -1231,11 +1231,11 @@ public class MainActivity extends Activity implements Net.Log {
         vendorState.setTextColor(Color.parseColor("#9AA4B2"));
         vendorState.setTextSize(11.5f);
         vendorState.setPadding(0, dp(2), 0, dp(4));
-        vendorState.setVisibility(View.GONE);
+        vendorState.setVisibility(View.VISIBLE);
         panel.addView(vendorState);
         vendorRow = new LinearLayout(this);
         vendorRow.setOrientation(LinearLayout.HORIZONTAL);
-        vendorRow.setVisibility(View.GONE);
+        vendorRow.setVisibility(View.VISIBLE);
         panel.addView(vendorRow);
         buildVendorChips();
 
@@ -1249,7 +1249,7 @@ public class MainActivity extends Activity implements Net.Log {
         localHuBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { doVendorLaunchTest(); }
         });
-        localHuBtn.setVisibility(View.GONE);
+        localHuBtn.setVisibility(View.VISIBLE);
         LinearLayout.LayoutParams lhLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
         lhLp.topMargin = dp(6);
@@ -2577,7 +2577,8 @@ public class MainActivity extends Activity implements Net.Log {
         catch (Throwable t) { vendorList = new java.util.ArrayList<VendorBootstrap.Vendor>(); }
         for (final VendorBootstrap.Vendor v : vendorList) {
             TextView c = new TextView(this);
-            String name = v.brand == VendorBootstrap.Brand.VIVO ? "vivo Jovi InCar"
+            String name = v.brand == VendorBootstrap.Brand.XIAOMI ? "小米 CarWith"
+                    : v.brand == VendorBootstrap.Brand.VIVO ? "vivo Jovi InCar"
                     : v.brand == VendorBootstrap.Brand.HONOR ? "荣耀车联" : "OPPO 车机";
             c.setText(name);
             c.setTextSize(11.5f);
@@ -2651,7 +2652,8 @@ public class MainActivity extends Activity implements Net.Log {
         if (vendorList != null) {
             for (VendorBootstrap.Vendor v : vendorList) {
                 if (sb.length() > 0) sb.append("　|　");
-                String shortName = v.brand == VendorBootstrap.Brand.VIVO ? "vivo"
+                String shortName = v.brand == VendorBootstrap.Brand.XIAOMI ? "小米"
+                        : v.brand == VendorBootstrap.Brand.VIVO ? "vivo"
                         : v.brand == VendorBootstrap.Brand.HONOR ? "荣耀" : "OPPO";
                 sb.append(shortName).append(": ").append(v.status);
             }

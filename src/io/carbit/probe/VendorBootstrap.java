@@ -22,12 +22,12 @@ import java.util.Map;
  * 失败按原因分级，便于在日志里看清卡在哪一步。
  *
  * 本版本定位为"拉起能力测试"：只负责把本机车联组件叫醒并记录结果，不做投屏推流。
- * 小米 CarWith 已验证可拉起，本版本不再纳入测试序列。
+ * 小米 CarWith（com.miui.carlink）作为已验证可拉起的厂商，纳入探测与兜底序列。
  */
 public final class VendorBootstrap {
     private VendorBootstrap() { }
 
-    public enum Brand { VIVO, HONOR, OPPO }
+    public enum Brand { XIAOMI, VIVO, HONOR, OPPO }
 
     public enum Code {
         OK, MISSING, DISABLED, NOT_EXPORTED, NO_PERM, NEED_CONSENT, BUSY,
@@ -82,6 +82,10 @@ public final class VendorBootstrap {
     }
 
     // ── 包名常量（对照历史反编译实证） ────────────────────────────────────
+    // 小米 CarWith（系统内置，无独立 CarLife 插件包）
+    private static final String PKG_MI = "com.miui.carlink";
+    private static final String CLS_MI = "com.miui.carlink.castfwk.usb.CarlifeAdbActivity";
+
     // vivo
     private static final String PKG_VIVO_NETWORK = "com.vivo.car.networking";      // 宿主
     private static final String PKG_VIVO_LAUNCHER = "com.vivo.carlauncher";        // 启动器
@@ -111,6 +115,7 @@ public final class VendorBootstrap {
         List<Vendor> out = new ArrayList<Vendor>();
         PackageManager pm = ctx.getPackageManager();
 
+        out.add(build(pm, Brand.XIAOMI, "小米 CarWith", PKG_MI, ""));
         out.add(build(pm, Brand.VIVO, "vivo Jovi InCar",
                 PKG_VIVO_NETWORK, PKG_VIVO_PLUGIN));
         out.add(build(pm, Brand.HONOR, "荣耀车联",
@@ -193,6 +198,14 @@ public final class VendorBootstrap {
         vivoExtras.put("mix_manual", true);
 
         switch (brand) {
+            case XIAOMI:
+                // 主口：CarWith 的 USB/ADB 模式入口（历史实证类名）
+                e.add(new Entry(KIND_COMPONENT, PKG_MI, CLS_MI,
+                        null, null, "CarWith Adb 入口"));
+                // 兜底：系统内置启动器入口
+                e.add(new Entry(KIND_LAUNCHER, PKG_MI, null, null, null, "启动器"));
+                break;
+
             case VIVO:
                 // 启动器包：WLAN 连接引导 Activity（历史实证归属 carlauncher，不要错挂到 networking）
                 e.add(new Entry(KIND_COMPONENT, PKG_VIVO_LAUNCHER, CLS_VIVO_CONNECT,
