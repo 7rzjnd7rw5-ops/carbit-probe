@@ -1512,6 +1512,7 @@ public final class Rig {
             long t0 = lastBeat;
             boolean alive = false;
             boolean headerlessLogged = false;
+            boolean usbSpeedReplied = false;
             int kaBeat = 0, kaStat = 0;
             while (running && !c.isClosed()) {
                 // 只在拿到能力 JSON 之后才喂心跳；握手前多发一个字节都可能被对端当协议错直接掐
@@ -1565,8 +1566,25 @@ public final class Rig {
                             headerlessLogged = true;
                             log.line("[PXC反连] 无帧头 JSON（首16B " + Proto.hex(hdr) + "）→ 按能力 JSON 收，不断会话");
                         }
+                        // 8.147：这台 25 款的 0x10690（链路速率）也是不带帧头直接吐 body 的，
+                        // 且只吐了 16 字节就在等我们回话、800ms 不候（12-03 12:34 会话 #4：
+                        // 收了 {"usbSpeed" 之后我们还在等它把 JSON 补完，它直接关 socket，0x20000 再没来）。
+                        // 所以首 16B 里认出 "usbSpeed" 就先回 0x10691，不再等整段。
+                        boolean usbAsk = new String(hdr, java.nio.charset.StandardCharsets.UTF_8).indexOf("usbSpeed") >= 0;
+                        if (usbAsk && !usbSpeedReplied) {
+                            usbSpeedReplied = true;
+                            int link = wifiLinkMbps();
+                            String uj = "{\"usbSpeed\":0,\"wifiSpeed\":" + link + "}";
+                            sendPxc(out, 0x00010691, uj.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                            log.line("★★ [PXC反连] 无帧头 0x10690 链路速率查询 → 已先回 0x10691 " + uj);
+                        }
                         boolean[] hlOk = new boolean[1];
                         byte[] js = readHeaderlessJson(in, hdr, hlOk);
+                        if (usbAsk) {
+                            // 上面已经回过了，这段只是它 JSON 的剩余部分，不要再当能力 JSON 回 0x10011
+                            if (!hlOk[0]) log.line("[PXC反连] 无帧头 0x10690 剩余 " + js.length + "B（未配平，会话保留）");
+                            continue;
+                        }
                         if (!hlOk[0]) {
                             // 8.145：等满 6 秒还没配平（或对端只发了半截就不发了）——
                             // 这段已经收下、流位置也对，丢给处理器反而可能把 HUID/尺寸解错，
