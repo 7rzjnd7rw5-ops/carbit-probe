@@ -907,9 +907,7 @@ public class MainActivity extends Activity implements Net.Log {
                     ? "：只走 Wi‑Fi Direct 组网，扫描失败也不会自动退去连仪表热点（最多连着重扫 3 轮）"
                     : "：恢复老行为，P2P 走不通就退一步连仪表热点"));
         } });
-        LinearLayout.LayoutParams pfLp = new LinearLayout.LayoutParams(0, dp(34), 1f);
-        pfLp.leftMargin = dp(5);
-        chipRow.addView(p2pForceBtn, pfLp);
+        // 8.142：胶囊条只有三格，P2P 开关这里不挂，改放设置页（见下面 btnBox 里的 adoptIntoBox）
 
         // 8.28：打字 / 试听 / 输出 / 坐标 / 触摸 五个胶囊全部删除，底部胶囊条不再放它们
         TextView[] chips = { };
@@ -1112,6 +1110,7 @@ public class MainActivity extends Activity implements Net.Log {
         adoptIntoBox(silentModeBtn, btnBox);
         adoptIntoBox(bufDepthBtn, btnBox);
         adoptIntoBox(txModeBtn, btnBox);
+        adoptIntoBox(p2pForceBtn, btnBox);   // 8.142：P2P 自动/强制 从主屏挪进设置
 
         // ── 8.78 声音输出：这几台车的仪表没有喇叭，声音必须留在手机（扬声器/有线/蓝牙耳机） ──
         final Button audioBtn = new Button(this);
@@ -2806,7 +2805,9 @@ public class MainActivity extends Activity implements Net.Log {
     /** 8.141：把当前 P2P 策略刷到按钮上 */
     private void refreshP2pBtn() {
         if (p2pForceBtn == null) return;
-        p2pForceBtn.setText(p2pForce ? "P2P 强制" : "P2P 自动");
+        p2pForceBtn.setText(p2pForce
+                ? "P2P 连接：强制（只走 Wi‑Fi Direct，扫不到也不退连热点）"
+                : "P2P 连接：自动（P2P 不成会退一步连仪表热点）");
         p2pForceBtn.setTextColor(p2pForce ? 0xFF7FB6E8 : 0xFF9AA4B2);
     }
 

@@ -1,7 +1,1 @@
-{
-  "versionCode": 173,
-  "versionName": "8.35",
-  "size": 385521,
-  "sha256": "5722b6833e8fe1a5fc5935d5381e6d75fb87ba7ce14385153f63a88a8536549e",
-  "notes": "8.35：音频默认值回 0。8.24~8.34 把 FakeHu.AUDIO_MODE 声明成 1，与 onCreate 注释「每次启动从 0 开始」矛盾；实测 1 下 CarLife 不发通道包、AudioTrack 音轨不建，MediaAudio 的自动路由无对象可绑，整条音频链空转导致完全无声。改回 0 后 PCM 走通道、本机 AudioTrack 出声，自动路由（USB耳机→有线→BLE→A2DP→扬声器）才真正生效。长按「输出:xxx」仍可临时切 1。"
-}
+{"versionCode":280,"versionName":"8.142","size":566151,"sha256":"0adbaadbd922e5c10e30c0384a9e8b1756baf2b7d1b4a593a550b69762946ef0","url":"CarbitProbe.apk"}
