@@ -43,6 +43,10 @@ public final class Transcode {
     private static volatile int autoLo = 1500, autoHi = 6000;
     /** 8.121：Rig 每 5 秒把待推队列深度递进来，自动挡靠它判断"链路还吃不吃得下"。 */
     private static volatile int linkQ = -1;
+    /** 8.158：跳帧目标深度与跳帧计数（见 shouldEncode）。 */
+    private static volatile int skipTarget = 12;
+    private static int skipN = 0;
+    private static long decSkip = 0;
     private static volatile int brUp = 0, brDown = 0;   // 累计升/降次数，给日志和排查用
     private static long statBytes, outBytes;
     /** 8.103：每一路转码的代号。旧 drain 线程拿旧代号回来时报错，不许再把新一路打死。 */
@@ -253,13 +257,33 @@ public final class Transcode {
         }
     }
 
+    /** 8.158：按待推队列深度决定这一帧要不要送进编码器。
+     *  队列不深就全送；深了按比例跳（先 5 跳 1，再 3 跳 1，很堵就 2 跳 1），把产量压回仪表的拉取速度。 */
+    private static boolean shouldEncode() {
+        int q = linkQ;
+        if (q < 0) return true;                    // 还没喂过队列深度，照常全送
+        if (q <= skipTarget + 2) { skipN = 0; return true; }
+        int every = q >= skipTarget + 8 ? 2 : (q >= skipTarget + 4 ? 3 : 5);
+        if (++skipN >= every) { skipN = 0; return false; }
+        return true;
+    }
+
+    /** 8.158：跳帧目标深度——由 Rig 每轮告诉转码"现在希望队列稳在几帧"。 */
+    public static void setSkipTarget(int frames) { skipTarget = frames; }
+
     private static void drainDecoder() {
         try {
             while (true) {
                 int i = dec.dequeueOutputBuffer(info, 0);
                 if (i >= 0) {
                     decOut++;
-                    dec.releaseOutputBuffer(i, true);   // true = 直接送到编码器那块 Surface
+                    // 8.158：链路消化不动时，在这里"跳过"整帧，而不是到 10920 出口去丢已经编好的 P 帧。
+                    // 关键区别：解码出来的每一帧都是完整图像，编码器只参考"自己上一帧编码结果"，
+                    // 所以这里少喂一帧，编出来的码流参考链依然是连的；而在出口丢 P 帧，
+                    // 后面那些 P 帧全都参考着一个永远到不了的帧 → 仪表上就是一片一片的方块花屏。
+                    boolean toEnc = shouldEncode();
+                    if (toEnc) dec.releaseOutputBuffer(i, true);    // true = 直接送到编码器那块 Surface
+                    else { decSkip++; dec.releaseOutputBuffer(i, false); }
                 } else if (i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     // 8.76：解码器报出来的真实源尺寸，拿它纠正触控空间（SPS 解析可能读错）
                     try {
@@ -323,9 +347,10 @@ public final class Transcode {
                     int q = linkQ;
                     log.line("   ⇄ 转码：5s 内 喂 " + dFed + " / 解出 " + dDec + " / 编出 " + dOut
                             + " / GPU缩放 " + (gl == null ? 0 : gl.frameCount()) + " 帧"
-                            + " / 入口丢 " + dDrop + "（累计 " + fedFrames + "→" + outFrames + "，"
+                            + " / 入口丢 " + dDrop + " / 链路跳帧 " + decSkip
+                            + "（累计 " + fedFrames + "→" + outFrames + "，"
                             + curKbps + "kbps 固定 实测 " + realKbps + "kbps / 队列 "
-                            + (q < 0 ? "?" : String.valueOf(q)) + "）");
+                            + (q < 0 ? "?" : String.valueOf(q)) + " / 跳帧目标 " + skipTarget + "）");
                     statFed = fedFrames; statOut = outFrames; statDec = decOut; statDrop = dropIn;
                     statBytes = outBytes;
                     lastStatAt = now;

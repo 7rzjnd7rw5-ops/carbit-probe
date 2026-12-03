@@ -120,6 +120,8 @@ public final class Rig {
     private static long rvWaitMsSum, rvWaitN, rvFreshReplies, rvPaceAt, rvStartAt;
     /** 8.49：为压延迟主动修剪掉的旧帧数（不等于"推得跟不上"的丢弃）。 */
     private static int rvTrim;
+    /** 8.158：转码模式下"整段丢到最近关键帧"累计丢掉的帧数。 */
+    private static int rvGopDrop;
     private static int rvDropped, rvKey, rvGaps, rvKeyDropped;   // 丢弃帧数 / 关键帧数 / 断流重同步次数 / 被丢掉的关键帧数
     /** 8.50：仪表已经不要帧了（TCP 还挂着）那段时间里 CarWith 继续灌、被入队丢掉的帧。
      *  这些不该算进"推得跟不上"，否则每次断连结算都会虚高（16:15 那轮虚报了 160 帧）。 */
@@ -503,7 +505,24 @@ public final class Rig {
         // 请求循环被我们越拖越慢，最后干脆不拉了。
         // 现在只保留"队列真堆到 90 格（约 3 秒）才修剪"这一条，作为兜底。
         int dCur = depthNow();
-        if (rvQ.size() > dCur) {
+        // 8.158：转码模式下把目标深度递给转码，让它在解码后按需跳帧——产量降下来，队列自然不涨，
+        // 就不用在这里丢已经编好的 P 帧了（丢 P 帧 = 仪表上一片片方块花屏）。
+        if (txMode) { Transcode.setSkipTarget(dCur); Transcode.linkStat(rvQ.size()); }
+        if (txMode) {
+            // 兜底：真积压到目标 +10 帧以上，整段丢到最近一个关键帧为止，再让仪表从这里继续解。
+            if (rvQ.size() > dCur + 10) {
+                int dropped = 0;
+                while (rvQ.size() > 1) {
+                    byte[] head = rvQ.peek();
+                    if (head != null && isKeyFrame(head)) break;
+                    if (rvQ.poll() != null) dropped++;
+                }
+                rvGopDrop += dropped;
+                Net.Log lg0 = slog;
+                if (lg0 != null) lg0.line("   [10920] 积压到 " + (rvQ.size() + dropped) + " 帧（目标 " + dCur
+                        + "）→ 整段丢到最近关键帧，丢 " + dropped + " 帧（累计整段丢 " + rvGopDrop + "）");
+            }
+        } else if (rvQ.size() > dCur) {
             java.util.Iterator<byte[]> it = rvQ.iterator();
             while (rvQ.size() > Math.max(2, dCur) && it.hasNext()) {
                 byte[] cand = it.next();
