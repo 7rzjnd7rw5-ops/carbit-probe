@@ -99,6 +99,8 @@ public final class Rig {
     /** 8.57：自动深度——平时压到 10 帧（≈330ms），仪表一停顿就按停顿长度临时加垫，5 秒没再停就慢慢收回。 */
     public static volatile boolean rvDepthAuto = true;
     private static volatile int rvDepthAutoV = 10;
+    /** 8.157：仪表批拉节奏的停顿上限。≤这个值算"正常批拉"，不据此加深缓冲。 */
+    private static final long RV_STALL_NORMAL_MS = 800;
     private static volatile long rvStallMaxMs = 0;
 
     /** 当前生效的缓冲深度（自动模式返回自适应值）。 */
@@ -503,13 +505,13 @@ public final class Rig {
         int dCur = depthNow();
         if (rvQ.size() > dCur) {
             java.util.Iterator<byte[]> it = rvQ.iterator();
-            while (rvQ.size() > Math.max(2, dCur - 5) && it.hasNext()) {
+            while (rvQ.size() > Math.max(2, dCur) && it.hasNext()) {
                 byte[] cand = it.next();
                 if (!isKeyFrame(cand)) { try { it.remove(); rvTrim++; } catch (Throwable ignored) { } }
             }
             if (rvTrim == 1 || rvTrim % 300 == 0) {
                 Net.Log lg = slog;
-                if (lg != null) lg.line("   [10920] 积压修剪：队列>" + dCur + " 帧，主动丢旧 P 帧收回到 " + Math.max(2, dCur - 5) + " 帧（累计修 " + rvTrim + " 帧）");
+                if (lg != null) lg.line("   [10920] 积压修剪：队列>" + dCur + " 帧，主动丢旧 P 帧收回到 " + Math.max(2, dCur) + " 帧（累计修 " + rvTrim + " 帧）");
             }
         }
         long waitStart = System.currentTimeMillis();
@@ -518,11 +520,16 @@ public final class Rig {
         // 8.58：只在本会话已经真发过帧、且不是刚进 10920 头几帧时才测停顿。
         // 8.57 的坑：19:08:44 仪表刚连上，rvLastReplyMs 还停在上一次会话的 19:08:21，
         // 一算 26744ms 假停顿，直接把自动缓冲顶到 90 帧，整轮 3 秒延迟。
+        // 8.157：这台仪表是"批拉"节奏——拉一批就停 300~660ms 再拉下一批（18:10 那一轮里
+        // 339/384/411/446/463/531/565/659ms 全是这种），不是真卡顿。以前 180ms 就算停顿、
+        // 一律加垫，145 秒里垫高 27 次、一次没回落，缓冲从 10 帧爬到 27 帧（≈1.7 秒延迟），
+        // 队列贴着 16~27，最后靠丢 594 帧收场。现在把 800ms 以内的批拉停顿视为正常，
+        // 只对超过 800ms 的真顿挫加垫，且封顶 20 帧。
         if (rvDepthAuto && rvSent > 0 && rvLastReplyMs > 0) {
             long gap = System.currentTimeMillis() - rvLastReplyMs;
             if (gap > rvStallMaxMs) rvStallMaxMs = gap;
-            if (gap > 180) {
-                int need = (int) Math.min(90, gap * 30 / 1000 + 8);
+            if (gap > RV_STALL_NORMAL_MS) {
+                int need = (int) Math.min(16, gap * 30 / 1000 + 8);
                 if (need > rvDepthAutoV) {
                     rvDepthAutoV = need;
                     Net.Log lg2 = slog;
@@ -557,8 +564,8 @@ public final class Rig {
             long dt = Math.max(1, now2 - rvPaceAt);
             int dShow = depthNow();
             if (rvDepthAuto) {
-                // 5 秒内最大停顿 < 150ms → 这档缓冲多余，收回 3 帧，慢慢退回 10
-                if (rvStallMaxMs < 150 && rvDepthAutoV > 10) rvDepthAutoV = Math.max(10, rvDepthAutoV - 3);
+                // 8.157：批拉停顿（≤800ms）不算账，只有真顿挫才维持加垫；其余窗口慢慢退回 10 帧
+                if (rvStallMaxMs <= RV_STALL_NORMAL_MS && rvDepthAutoV > 10) rvDepthAutoV = Math.max(10, rvDepthAutoV - 3);
                 rvStallMaxMs = 0;
             }
             if (log != null) log.line("   [10920] ⇄ 节奏：源帧 " + (rvCarCount * 1000 / Math.max(1, now2 - rvStartAt)) + "fps / 回帧 "
@@ -1646,13 +1653,30 @@ public final class Rig {
                         break;
                     }
                 } else {
-                    body = new byte[total - 16];
-                    if (body.length > 0 && !readFully(in, body, body.length)) {
-                        // 8.149：帧体没读全以前是直接 break（会话按"正常结束"收掉），
-                        // 仪表那边看到 PXC 没了就撤 10920/10921。这里至少把原因写清楚。
-                        log.line("[PXC反连] 帧体没读全 cmd=0x" + Integer.toHexString(cmd)
-                                + " 要 " + (total - 16) + "B 没等到 → 结束本会话");
-                        break;
+                    int need = total - 16;
+                    body = new byte[need];
+                    if (need > 0) {
+                        // 8.157：0x10010（能力 JSON）和 0x103e0（CHECK_SN）这两条，仪表经常只把帧头写完
+                        // 就停住不再发 body（18:10:02 要 1069B 收到 0 就断、18:10:11 要 34B 收到 0 就断）。
+                        // 以前一律等满 5 秒再 break 掉整条会话，一个字不回，仪表 1 秒换一条连接 →
+                        // 表现就是"连不上、要连很多次"。这两条命令要的字段（HUID / sn）都在前 40 字节，
+                        // 半截也比没有强：预算压到 1.2 秒，收到多少算多少，照样回 0x10011 / 0x201C0。
+                        boolean softBody = (cmd == 0x00010010 || cmd == 0x000103E0);
+                        int gotB = readFullyCount(in, body, need, softBody ? 1200 : 5000);
+                        if (gotB < need) {
+                            if (!softBody) {
+                                // 8.149：帧体没读全以前是直接 break（会话按"正常结束"收掉），
+                                // 仪表那边看到 PXC 没了就撤 10920/10921。这里至少把原因写清楚。
+                                log.line("[PXC反连] 帧体没读全 cmd=0x" + Integer.toHexString(cmd)
+                                        + " 要 " + need + "B 没等到 → 结束本会话");
+                                break;
+                            }
+                            byte[] part = new byte[gotB];
+                            System.arraycopy(body, 0, part, 0, gotB);
+                            body = part;
+                            log.line("[PXC反连] 帧体只来半截 cmd=0x" + Integer.toHexString(cmd)
+                                    + " 要 " + need + "B 只收到 " + gotB + "B → 按已收字节照常回复（不再丢弃本会话）");
+                        }
                     }
                 }
 
@@ -1855,6 +1879,12 @@ public final class Rig {
                         String sn = grab(body, "sn");
                         String cs = grab(body, "client_set");
                         if ("?".equals(cs)) cs = "";
+                        // 8.157：body 可能一个字节都没来（8.157 的半截体容忍），这时 sn 取不到，
+                        // 用扫码存下的 sn 兜底，别把 "?" 当 id 回给仪表。
+                        if (sn == null || sn.length() == 0 || "?".equals(sn)) {
+                            sn = (Proto.DASH_SN != null && Proto.DASH_SN.length() > 0) ? Proto.DASH_SN : "EXAMPLE-SN";
+                            log.line("[PXC反连] 车机 CHECK_SN body 空 → 用扫码 sn 兜底 " + sn);
+                        }
                         String rj = "{\"isOk\":true,\"errCode\":0,\"errMsg\":\"\",\"id\":\"" + sn
                                 + "\",\"client_set\":\"" + cs + "\"}";
                         sendPxc(out, 0x000201C0, rj.getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -2143,24 +2173,29 @@ public final class Rig {
     }
 
     private static boolean readFully(InputStream in, byte[] b, int n) throws java.io.IOException {
-        int got = 0;
         // 8.149：1.2 秒读超时不能当成"帧坏了"——8.145 只兜住了无帧头 JSON 那一条路，
         // 普通帧体这里仍会把 SocketTimeoutException 抛出去，整个 PXC 会话被收掉，
         // 仪表随即撤 10920/10921（12-03 15:06:15.649 两条会话同时死于 Read timed out）。
         // 现在把读超时当"它还没写完"，最多陪等 5 秒。
-        long deadline = System.currentTimeMillis() + 5000;
+        return readFullyCount(in, b, n, 5000) >= n;
+    }
+
+    /** 8.157：返回实际读到的字节数，好让调用点在"帧体只来半截"时还能按已收字节办事。 */
+    private static int readFullyCount(InputStream in, byte[] b, int n, long budgetMs) throws java.io.IOException {
+        int got = 0;
+        long deadline = System.currentTimeMillis() + budgetMs;
         while (got < n) {
             int r;
             try {
                 r = in.read(b, got, n - got);
             } catch (java.net.SocketTimeoutException te) {
-                if (System.currentTimeMillis() >= deadline) return false;
+                if (System.currentTimeMillis() >= deadline) return got;
                 continue;
             }
-            if (r <= 0) return false;
+            if (r <= 0) return got;
             got += r;
         }
-        return true;
+        return got;
     }
 
     private static void le32(byte[] b, int off, int v) {
