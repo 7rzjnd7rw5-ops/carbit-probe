@@ -16,7 +16,7 @@ import java.io.FileNotFoundException;
  */
 public class ApkProvider extends ContentProvider {
 
-    public static final String AUTHORITY = "io.carbit.probe.apk";
+    public static final String AUTHORITY = "io.carbit.launcher.apk";
 
     @Override
     public boolean onCreate() {

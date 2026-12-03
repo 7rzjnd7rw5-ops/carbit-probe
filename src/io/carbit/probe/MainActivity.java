@@ -2794,7 +2794,7 @@ public class MainActivity extends Activity implements Net.Log {
         try {
             String enabled = android.provider.Settings.Secure.getString(getContentResolver(),
                     android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-            boolean on = enabled != null && enabled.toLowerCase().contains("io.carbit.probe");
+            boolean on = enabled != null && enabled.toLowerCase().contains("io.carbit.launcher");
             return on ? "系统开关=已启用，但服务没连上（多半是更新后绑定丢了，去设置里关掉再开一次）"
                       : "系统开关=未启用（设置 → 无障碍 → 极享 把开关打开）";
         } catch (Throwable t) { return "读不到状态 " + t; }

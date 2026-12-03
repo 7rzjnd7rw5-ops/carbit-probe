@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="io.carbit.probe"
-    android:versionCode="292"
-    android:versionName="8.154">
+    package="io.carbit.launcher"
+    android:versionCode="293"
+    android:versionName="8.155">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33" />
 
@@ -33,7 +33,7 @@
         android:usesCleartextTraffic="true">
 
         <activity
-            android:name=".MainActivity"
+            android:name="io.carbit.probe.MainActivity"
             android:exported="true"
             android:theme="@android:style/Theme.Black.NoTitleBar"
             android:configChanges="orientation|screenSize|keyboardHidden"
@@ -45,29 +45,29 @@
         </activity>
 
         <activity
-            android:name=".ScanActivity"
+            android:name="io.carbit.probe.ScanActivity"
             android:exported="false"
             android:screenOrientation="portrait"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
 
         <provider
-            android:name=".ApkProvider"
-            android:authorities="io.carbit.probe.apk"
+            android:name="io.carbit.probe.ApkProvider"
+            android:authorities="io.carbit.launcher.apk"
             android:exported="false"
             android:grantUriPermissions="true" />
-        <service android:name=".KeepAliveService"
+        <service android:name="io.carbit.probe.KeepAliveService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback|connectedDevice" />
         <!-- 独立进程的死亡取证器：主进程被系统直接带走时，由它把现场写下来 -->
-        <service android:name=".CrashWatchService"
+        <service android:name="io.carbit.probe.CrashWatchService"
             android:exported="false"
             android:process=":watch" />
         <!-- 专职崩溃抓取进程：两条常驻 logcat 流实时落盘，/proc 探活，主进程一死立刻收现场 -->
-        <service android:name=".CrashCatcherService"
+        <service android:name="io.carbit.probe.CrashCatcherService"
             android:exported="false"
             android:process=":collie" />
         <!-- 系统级触摸注入（无障碍）：CarLife 触控通道打不到系统输入法窗口，键盘要点得动就得走这条路 -->
-        <service android:name=".TouchBridgeService"
+        <service android:name="io.carbit.probe.TouchBridgeService"
             android:exported="true"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
