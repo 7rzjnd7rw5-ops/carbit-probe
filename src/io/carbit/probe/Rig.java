@@ -1640,7 +1640,13 @@ public final class Rig {
                     }
                 } else {
                     body = new byte[total - 16];
-                    if (body.length > 0 && !readFully(in, body, body.length)) break;
+                    if (body.length > 0 && !readFully(in, body, body.length)) {
+                        // 8.149：帧体没读全以前是直接 break（会话按"正常结束"收掉），
+                        // 仪表那边看到 PXC 没了就撤 10920/10921。这里至少把原因写清楚。
+                        log.line("[PXC反连] 帧体没读全 cmd=0x" + Integer.toHexString(cmd)
+                                + " 要 " + (total - 16) + "B 没等到 → 结束本会话");
+                        break;
+                    }
                 }
 
                 if (++rvsFrames <= 8) {
@@ -2110,8 +2116,17 @@ public final class Rig {
 
     /** 8.60：从已经读到第 got 字节的位置继续补满 n 字节（用于读超时后接着读半个头）。 */
     private static boolean readFullyFrom(InputStream in, byte[] b, int got, int n) throws java.io.IOException {
+        // 8.149：这个方法是在 catch(SocketTimeout) 里调的，它自己再抛超时就会直接冲出 catch，
+        // 会话被 "SocketTimeoutException: Read timed out" 收掉（8 行头只到一半就会这样）。
+        long deadline = System.currentTimeMillis() + 5000;
         while (got < n) {
-            int r = in.read(b, got, n - got);
+            int r;
+            try {
+                r = in.read(b, got, n - got);
+            } catch (java.net.SocketTimeoutException te) {
+                if (System.currentTimeMillis() >= deadline) return false;
+                continue;
+            }
             if (r <= 0) return false;
             got += r;
         }
@@ -2120,8 +2135,19 @@ public final class Rig {
 
     private static boolean readFully(InputStream in, byte[] b, int n) throws java.io.IOException {
         int got = 0;
+        // 8.149：1.2 秒读超时不能当成"帧坏了"——8.145 只兜住了无帧头 JSON 那一条路，
+        // 普通帧体这里仍会把 SocketTimeoutException 抛出去，整个 PXC 会话被收掉，
+        // 仪表随即撤 10920/10921（12-03 15:06:15.649 两条会话同时死于 Read timed out）。
+        // 现在把读超时当"它还没写完"，最多陪等 5 秒。
+        long deadline = System.currentTimeMillis() + 5000;
         while (got < n) {
-            int r = in.read(b, got, n - got);
+            int r;
+            try {
+                r = in.read(b, got, n - got);
+            } catch (java.net.SocketTimeoutException te) {
+                if (System.currentTimeMillis() >= deadline) return false;
+                continue;
+            }
             if (r <= 0) return false;
             got += r;
         }
