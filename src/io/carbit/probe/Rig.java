@@ -1625,11 +1625,18 @@ public final class Rig {
                             continue;
                         }
                         if (!hlOk[0]) {
-                            // 8.145：等满 6 秒还没配平（或对端只发了半截就不发了）——
-                            // 这段已经收下、流位置也对，丢给处理器反而可能把 HUID/尺寸解错，
-                            // 所以只记一行、回循环顶部继续等（会话不再像 8.143 那样直接结束）。
-                            log.line("[PXC反连] 无帧头 JSON 没配平（已收 " + js.length + "B，等满 6 秒）→ 会话保留，继续等下一帧");
-                            continue;
+                            // 8.150：这台 37604（HUID 0420240715000336）重连时能力 JSON 常常只吐半截就停，
+                            // 我们的处理是"丢掉继续等下一帧"，结果 0x10011 一个字都没回，仪表就一直 1 秒换一条连接
+                            // （15:40–15:44 共 44 次会话，只回出 10 次 0x10011）。能认出是能力 JSON 就照收，
+                            // HUID 在前 40 字节里已经够用，其余字段沿用上一次会话的值，先把 0x10011 回出去。
+                            String h16 = new String(hdr, java.nio.charset.StandardCharsets.UTF_8);
+                            if (h16.indexOf("\"HUID\"") >= 0 || h16.indexOf("sdkVersion") >= 0) {
+                                log.line("[PXC反连] 无帧头能力 JSON 只收到 " + js.length
+                                        + "B（未配平）→ 不再干等，按已收字段照常回 0x10011");
+                            } else {
+                                log.line("[PXC反连] 无帧头 JSON 没配平（已收 " + js.length + "B，等满 6 秒）→ 会话保留，继续等下一帧");
+                                continue;
+                            }
                         }
                         cmd = 0x00010010;
                         body = js;
@@ -1669,9 +1676,11 @@ public final class Rig {
                 } else if (cmd == 0x00010010) { // 车机能力 JSON
                     alive = true;
                     lastBeat = System.currentTimeMillis();
-                    carFlavor = grab(body, "flavor");
-                    carHuid = grab(body, "HUID");
-                    carChannel = grab(body, "channel");
+                    // 8.150：能力 JSON 可能是半截的，grab 取不到会返回 "?"，不要把上一次解析好的值冲掉
+                    String fFlavor = grab(body, "flavor"), fHuid = grab(body, "HUID"), fChannel = grab(body, "channel");
+                    if (!"?".equals(fFlavor)) carFlavor = fFlavor;
+                    if (!"?".equals(fHuid)) carHuid = fHuid;
+                    if (!"?".equals(fChannel)) carChannel = fChannel;
                     try { carSupportFunction = Long.parseLong(grab(body, "supportFunction")); } catch (Throwable ignored) { }
                     log.line("[PXC反连] 车机能力 JSON " + body.length + "B：HUID=" + carHuid
                             + " channel=" + carChannel + " flavor=" + carFlavor
