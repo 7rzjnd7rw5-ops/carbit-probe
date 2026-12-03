@@ -115,7 +115,7 @@ public class MainActivity extends Activity implements Net.Log {
         try {
             vn = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception e) { }
-        line("极享 · 车机投屏  v" + vn + " — 手机画面投到摩托仪表，音频留在本机");
+        line("极享 · 车机投屏  v" + vn + "（" + BuildChannel.label() + "） — 手机画面投到摩托仪表，音频留在本机");
         try {
             LogPush.Cfg pc = LogPush.get(this);
             if (pc != null && pc.enabled) line("· 推日志：已读到本地配置 " + pc.describe());
@@ -3951,12 +3951,12 @@ public class MainActivity extends Activity implements Net.Log {
     private static final String NAS_PREF = "nas_cfg";
     private static final String DEF_URL = "http://YOUR-NAS-HOST:8088/carbit";
     private static final String DEF_URL_LAN = "http://192.168.1.10:8088/carbit";
-    /** 8.39：更新清单统一放 GitHub（dist/carbit-version.json），NAS 站点只做兜底。 */
-    private static final String GH_MANIFEST =
-            "https://raw.githubusercontent.com/7rzjnd7rw5-ops/carbit-probe/main/dist/carbit-version.json";
+    /** 更新清单按渠道分目录：beta 测试版 / prod 正式版；NAS 站点只做日志推送，不作更新源。 */
+    private static final String GH_RAW_ROOT =
+            "https://raw.githubusercontent.com/7rzjnd7rw5-ops/carbit-probe/main/dist";
     /** GitHub 加速镜像（大陆直连 raw 常超时，再兜一层） */
-    private static final String GH_MIRROR =
-            "https://gh-proxy.com/https://raw.githubusercontent.com/7rzjnd7rw5-ops/carbit-probe/main/dist/carbit-version.json";
+    private static final String GH_MIRROR_ROOT =
+            "https://gh-proxy.com/https://raw.githubusercontent.com/7rzjnd7rw5-ops/carbit-probe/main/dist";
 
     private static final String DEF_TOKEN = "YOUR_TOKEN_HERE";
 
@@ -3977,9 +3977,13 @@ public class MainActivity extends Activity implements Net.Log {
         };
     }
 
-    /** 热更新统一走 GitHub：raw 优先，gh-proxy 镜像兜底；NAS 仅作日志推送，不作更新源。 */
+    /** 热更新走 GitHub：按渠道选 dist/beta 或 dist/prod 清单，raw 优先、gh-proxy 镜像兜底；NAS 仅推日志。 */
     private String[] updateSources() {
-        return new String[]{ bust(GH_MANIFEST), bust(GH_MIRROR) };
+        String dir = BuildChannel.IS_PROD ? "prod" : "beta";
+        return new String[]{
+                bust(GH_RAW_ROOT + "/" + dir + "/carbit-version.json"),
+                bust(GH_MIRROR_ROOT + "/" + dir + "/carbit-version.json")
+        };
     }
 
     /** 8.41：GitHub CDN 与镜像都会缓存清单，加时间戳强制回源，否则会拿到上一版。 */
@@ -4071,7 +4075,7 @@ public class MainActivity extends Activity implements Net.Log {
         final String[] srcs = updateSources();
         final int cur = Updater.installedVersionCode(this);
         line("");
-        line("=== 检查更新（本机 versionCode " + cur + "）===");
+        line("=== 检查更新（" + BuildChannel.label() + "渠道，本机 versionCode " + cur + "）===");
         new Thread(new Runnable() {
             @Override public void run() {
                 final StringBuilder trace = new StringBuilder();
@@ -4744,7 +4748,7 @@ public class MainActivity extends Activity implements Net.Log {
         int vcode = 0;
         try { vcode = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode; } catch (Throwable ignored) { }
         b.append("app           : 极享 · 车机投屏 v").append(vn)
-         .append(" (code ").append(vcode).append(")\n");
+         .append(" (code ").append(vcode).append(", ").append(BuildChannel.label()).append(")\n");
         b.append("device        : ").append(android.os.Build.MANUFACTURER).append(" ").append(android.os.Build.MODEL)
          .append(" / Android ").append(android.os.Build.VERSION.RELEASE).append("\n");
         b.append("report time   : ").append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date())).append("\n");

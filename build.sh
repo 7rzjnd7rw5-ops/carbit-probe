@@ -26,6 +26,17 @@ echo "== 2/6 资源链接 =="
   --auto-add-overlay \
   "$OUT/res/resources.zip"
 
+# 渠道注入：CHANNEL=beta（默认，测试版）/prod（正式版）。
+# 同包名同签名，仅热更新清单与下载目录按渠道分开；值写进 BuildChannel.java 后编译。
+CHANNEL="${CHANNEL:-beta}"
+case "$CHANNEL" in
+  beta|prod) ;;
+  *) echo "CHANNEL 只能是 beta 或 prod，当前: $CHANNEL"; exit 1 ;;
+esac
+sed -i '' -E 's/(public static final String CHANNEL = ")[^"]*(";)/\1'"$CHANNEL"'\2/' \
+  "$ROOT/src/io/carbit/probe/BuildChannel.java"
+echo "== 渠道：$CHANNEL =="
+
 echo "== 3/6 javac =="
 find "$ROOT/src" -name '*.java' > "$OUT/sources.txt"
 "$JDK/bin/javac" -encoding UTF-8 -source 8 -target 8 -nowarn \
