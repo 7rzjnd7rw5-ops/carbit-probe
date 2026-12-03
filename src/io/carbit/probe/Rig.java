@@ -1452,8 +1452,12 @@ public final class Rig {
                 + "}";
     }
 
-    /** 8.137：读一段没有帧头的 JSON（首 16 字节已在 hdr 里），按 {} 层级配平，最多 8KB。 */
-    private static byte[] readHeaderlessJson(java.io.InputStream in, byte[] hdr) throws java.io.IOException {
+    /** 8.137：读一段没有帧头的 JSON（首 16 字节已在 hdr 里），按 {} 层级配平，最多 8KB。
+     *  8.145：车机这段 JSON 是分几次 write 出来的，中间会停 1 秒以上。socket 上那个 1.2 秒读超时
+     *  以前会直接从 in.read 抛出去、把整个 PXC 会话结束（12-03 12:22 那台 25 款 DSX 每轮都死在这，
+     *  会话活 1.2 秒就断，仪表跟着撤掉 10921，永远是 0 帧）。现在把读超时当"它还没写完"，
+     *  总体最多等 6 秒；超过就把已经收到的字节原样交出去（ok[0]=false），流位置不乱。 */
+    private static byte[] readHeaderlessJson(java.io.InputStream in, byte[] hdr, boolean[] ok) throws java.io.IOException {
         java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
         bo.write(hdr, 0, 16);
         int depth = 0;
@@ -1467,13 +1471,20 @@ public final class Rig {
             } else {
                 if (ch == '"') inStr = true;
                 else if (ch == '{') depth++;
-                else if (ch == '}') { depth--; if (depth == 0) return bo.toByteArray(); }
+                else if (ch == '}') { depth--; if (depth == 0) { ok[0] = true; return bo.toByteArray(); } }
             }
         }
         byte[] one = new byte[1];
+        long deadline = System.currentTimeMillis() + 6000;
         while (bo.size() < 8192) {
-            int r = in.read(one);
-            if (r <= 0) return null;
+            int r;
+            try {
+                r = in.read(one);
+            } catch (java.net.SocketTimeoutException te) {
+                if (System.currentTimeMillis() >= deadline) { ok[0] = false; return bo.toByteArray(); }
+                continue;
+            }
+            if (r <= 0) { ok[0] = false; return bo.toByteArray(); }
             bo.write(one[0]);
             int ch = one[0] & 0xFF;
             if (inStr) {
@@ -1483,10 +1494,11 @@ public final class Rig {
             } else {
                 if (ch == '"') inStr = true;
                 else if (ch == '{') depth++;
-                else if (ch == '}') { depth--; if (depth == 0) return bo.toByteArray(); }
+                else if (ch == '}') { depth--; if (depth == 0) { ok[0] = true; return bo.toByteArray(); } }
             }
         }
-        return null;
+        ok[0] = false;
+        return bo.toByteArray();
     }
 
     private void pxcReverseSession(Socket c) {
@@ -1553,8 +1565,15 @@ public final class Rig {
                             headerlessLogged = true;
                             log.line("[PXC反连] 无帧头 JSON（首16B " + Proto.hex(hdr) + "）→ 按能力 JSON 收，不断会话");
                         }
-                        byte[] js = readHeaderlessJson(in, hdr);
-                        if (js == null) break;
+                        boolean[] hlOk = new boolean[1];
+                        byte[] js = readHeaderlessJson(in, hdr, hlOk);
+                        if (!hlOk[0]) {
+                            // 8.145：等满 6 秒还没配平（或对端只发了半截就不发了）——
+                            // 这段已经收下、流位置也对，丢给处理器反而可能把 HUID/尺寸解错，
+                            // 所以只记一行、回循环顶部继续等（会话不再像 8.143 那样直接结束）。
+                            log.line("[PXC反连] 无帧头 JSON 没配平（已收 " + js.length + "B，等满 6 秒）→ 会话保留，继续等下一帧");
+                            continue;
+                        }
                         cmd = 0x00010010;
                         body = js;
                         total = js.length + 16;
