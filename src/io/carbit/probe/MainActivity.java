@@ -138,8 +138,8 @@ public class MainActivity extends Activity implements Net.Log {
         ui.post(roundTick);
         startStallProbe();
         ui.postDelayed(new Runnable() { @Override public void run() { watchdogTick(); } }, 1500);
-        // 启动自检：车通电后仪表往往会自己把 P2P 组建好，App 一开就查，有组就自动开投屏，不用点按钮
-        ui.postDelayed(new Runnable() { @Override public void run() { bootPoll(); } }, 1500);
+        // 启动自检：测试版不自启投屏推流，拉起能力由主页「自动识别拉起」手动触发。
+        // ui.postDelayed(new Runnable() { @Override public void run() { bootPoll(); } }, 1500);
 
         // 手动锁屏 / 息屏会让 CarWith 的 MediaProjection 结束、10920/10921 全断，
         // 以前只能手动重来。这里监听亮屏/解锁，只要之前是在投屏，就自动重连一次。
@@ -358,7 +358,7 @@ public class MainActivity extends Activity implements Net.Log {
         heroTitle.setTextSize(20);
         heroTitle.setTypeface(Typeface.DEFAULT_BOLD);
         TextView heroSub = new TextView(this);
-        heroSub.setText("车机投屏 · 手机画面 → 摩托仪表");
+        heroSub.setText("车联拉起测试 · 本机回环");
         heroSub.setSingleLine(true);
         heroSub.setEllipsize(android.text.TextUtils.TruncateAt.END);
         heroSub.setTextColor(0xFF8C97A6);
@@ -421,9 +421,9 @@ public class MainActivity extends Activity implements Net.Log {
 
         hero.addView(heroTop);
 
-        // 主按钮：CarWithin 那种 filled 大按钮，只是换成蓝色渐变（深色主题下不刺眼）
+        // 主按钮：自动识别本机已装车联组件并逐级拉起（测试版，不做投屏推流）
         heroBtn = new TextView(this);
-        heroBtn.setText("开始投屏");
+        heroBtn.setText("自动识别拉起");
         heroBtn.setTextColor(0xFFFFFFFF);
         heroBtn.setTextSize(16);
         heroBtn.setTypeface(Typeface.DEFAULT_BOLD);
@@ -434,9 +434,7 @@ public class MainActivity extends Activity implements Net.Log {
         btnBg.setCornerRadius(dp(14));
         heroBtn.setBackground(btnBg);
         heroBtn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                if (rig != null && rig.isRunning()) doStopAll(); else doStartAll();
-            }
+            @Override public void onClick(View v) { autoLaunchVendors(); }
         });
         // 主按钮不再占 hero 卡——挪到最底下那条空带里：不挡内容，也不用再为它留 2cm
 
@@ -776,6 +774,7 @@ public class MainActivity extends Activity implements Net.Log {
         });
 
         base.addView(pvWrap, pvLp);
+        pvWrapBox.setVisibility(View.GONE);   // 测试版隐藏投屏预览框
 
         // ── 功能胶囊挪到预览框外：一行五个，宽度均分，预览框里只留落点圈 ──
         chipRow = new LinearLayout(this);
@@ -785,6 +784,7 @@ public class MainActivity extends Activity implements Net.Log {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         chipRowLp.bottomMargin = dp(6);
         base.addView(chipRow, chipRowLp);
+        chipRow.setVisibility(View.GONE);      // 测试版隐藏推流参数胶囊行
 
         // ── 8.67：预览框下面那排按钮全部收进设置页，这里只留一个入口 ──
         Button settingsEntry = new Button(this);
@@ -949,13 +949,13 @@ public class MainActivity extends Activity implements Net.Log {
                 new View.OnClickListener() { @Override public void onClick(View v) { togglePreview(); } },
                 new View.OnClickListener() { @Override public void onClick(View v) { scanQr(); } }
         };
-        int[] r2Ico = {IconBtn.UPLOAD, IconBtn.FILE, IconBtn.LOOP, IconBtn.GEAR};
-        String[] r2Txt = {"推日志", "导出", "更新", "NAS"};
+        // 测试版主页按钮：诱骗假车机、导出日志、检查更新（GitHub）
+        int[] r2Ico = {IconBtn.LINK, IconBtn.FILE, IconBtn.LOOP};
+        String[] r2Txt = {"假车机", "导出", "更新"};
         View.OnClickListener[] r2Act = {
-                new View.OnClickListener() { @Override public void onClick(View v) { uploadLogToNas(); } },
+                new View.OnClickListener() { @Override public void onClick(View v) { doFakeHu(); } },
                 new View.OnClickListener() { @Override public void onClick(View v) { exportLog(); } },
-                new View.OnClickListener() { @Override public void onClick(View v) { doUpdate(); } },
-                new View.OnClickListener() { @Override public void onClick(View v) { nasSettings(); } }
+                new View.OnClickListener() { @Override public void onClick(View v) { doUpdate(); } }
         };
 
         LinearLayout row1 = new LinearLayout(this);
@@ -969,6 +969,7 @@ public class MainActivity extends Activity implements Net.Log {
             row1.addView(b, lp);
             b.setOnClickListener(r1Act[c]);
         }
+        row1.setVisibility(View.GONE);   // 测试版隐藏预览/扫描行
         LinearLayout.LayoutParams r1lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         r1lp.topMargin = dp(4);
@@ -1224,17 +1225,35 @@ public class MainActivity extends Activity implements Net.Log {
         panel.addView(btnBox);
         if (chipRow != null) chipRow.setVisibility(View.GONE);
 
-        // ── 8.67 车机互联：把 Plus 那套厂商拉起（小米 CarWith / vivo Jovi InCar / 荣耀 / OPPO）并进来 ──
+        // ── 8.67 车机互联：厂商拉起（测试版收进主页「自动识别拉起」，面板旧入口隐藏） ──
         panel.addView(panelSectionTitle("车机互联（ICCOA）"));
         vendorState = new TextView(this);
         vendorState.setTextColor(Color.parseColor("#9AA4B2"));
         vendorState.setTextSize(11.5f);
         vendorState.setPadding(0, dp(2), 0, dp(4));
+        vendorState.setVisibility(View.GONE);
         panel.addView(vendorState);
         vendorRow = new LinearLayout(this);
         vendorRow.setOrientation(LinearLayout.HORIZONTAL);
+        vendorRow.setVisibility(View.GONE);
         panel.addView(vendorRow);
         buildVendorChips();
+
+        // 8.140 实验：拉起厂商组件后，以「车机」身份连本机 CarLife 的 7 个端口，看能不能把服务叫醒。
+        final TextView localHuBtn = new TextView(this);
+        localHuBtn.setText("厂商车联拉起矩阵（不接仪表）");
+        localHuBtn.setTextSize(13);
+        localHuBtn.setGravity(Gravity.CENTER);
+        localHuBtn.setTextColor(0xFFCFE7FF);
+        localHuBtn.setBackground(roundBg(0xFF1B2430, 10, 0xFF2E3D4C));
+        localHuBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { doVendorLaunchTest(); }
+        });
+        localHuBtn.setVisibility(View.GONE);
+        LinearLayout.LayoutParams lhLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+        lhLp.topMargin = dp(6);
+        panel.addView(localHuBtn, lhLp);
 
         // 8.68：这里原来还有一个「检查更新」，和主界面 row2 的「更新」重复（同一个 doUpdate）。
         // 只保留主界面那一个，这里剩 NAS 设置。
@@ -2558,8 +2577,7 @@ public class MainActivity extends Activity implements Net.Log {
         catch (Throwable t) { vendorList = new java.util.ArrayList<VendorBootstrap.Vendor>(); }
         for (final VendorBootstrap.Vendor v : vendorList) {
             TextView c = new TextView(this);
-            String name = v.brand == VendorBootstrap.Brand.XIAOMI ? "小米 CarWith"
-                    : v.brand == VendorBootstrap.Brand.VIVO ? "vivo Jovi InCar"
+            String name = v.brand == VendorBootstrap.Brand.VIVO ? "vivo Jovi InCar"
                     : v.brand == VendorBootstrap.Brand.HONOR ? "荣耀车联" : "OPPO 车机";
             c.setText(name);
             c.setTextSize(11.5f);
@@ -2590,14 +2608,50 @@ public class MainActivity extends Activity implements Net.Log {
         refreshVendorState();
     }
 
+    /**
+     * 8.141 实验：厂商车联「拉起矩阵」，只在本机跑，不接仪表。
+     *
+     * 不预设协议：逐个厂商拉起，对比拉起前后本机 LISTEN 端口，看它到底开了哪一套
+     * （CarLife 七端口 / 亿连 PXC / ICCOA 10113 / 未知端口），并对新端口做被动指纹；
+     * 只有 7240 冒出来才接着跑 CarLife 握手。
+     */
+    private void doVendorLaunchTest() {
+        if (localHuRunning) {
+            line("· 厂商拉起矩阵已经在跑，等它出结果");
+            return;
+        }
+        localHuRunning = true;
+        line("");
+        line("=== 厂商车联拉起矩阵：只在本机跑，不接仪表、不发 mDNS ===");
+        line("  逐个拉起 CarWith / Car+ / vivo / 荣耀 / CarLife，看它们各自开了哪些端口");
+        setRun("● 厂商拉起矩阵测试中…", C_RUN);
+        VendorLaunchProbe.run(this, new VendorLaunchProbe.Sink() {
+            @Override public void line(String s) { MainActivity.this.line(s); }
+        }, new VendorLaunchProbe.Done() {
+            @Override public void done(final boolean gotPicture, final String summary) {
+                localHuRunning = false;
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (gotPicture) {
+                            setRun("✓ 已拉起并收到画面：" + summary, C_OK);
+                        } else {
+                            setRun("× 矩阵结果：" + summary, C_BAD);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private volatile boolean localHuRunning;
+
     private void refreshVendorState() {
         if (vendorState == null) return;
         StringBuilder sb = new StringBuilder();
         if (vendorList != null) {
             for (VendorBootstrap.Vendor v : vendorList) {
                 if (sb.length() > 0) sb.append("　|　");
-                String shortName = v.brand == VendorBootstrap.Brand.XIAOMI ? "小米"
-                        : v.brand == VendorBootstrap.Brand.VIVO ? "vivo"
+                String shortName = v.brand == VendorBootstrap.Brand.VIVO ? "vivo"
                         : v.brand == VendorBootstrap.Brand.HONOR ? "荣耀" : "OPPO";
                 sb.append(shortName).append(": ").append(v.status);
             }
@@ -3897,7 +3951,7 @@ public class MainActivity extends Activity implements Net.Log {
     private static final String DEF_URL_LAN = "http://192.168.1.10:8088/carbit";
     /** 8.39：更新清单统一放 GitHub（dist/carbit-version.json），NAS 站点只做兜底。 */
     private static final String GH_MANIFEST =
-            "https://raw.githubusercontent.com/7rzjnd7wr5-ops/carbit-probe/main/dist/carbit-version.json";
+            "https://raw.githubusercontent.com/7rzjnd7rw5-ops/carbit-probe/main/dist/carbit-version.json";
     /** GitHub 加速镜像（大陆直连 raw 常超时，再兜一层） */
     private static final String GH_MIRROR =
             "https://gh-proxy.com/https://raw.githubusercontent.com/7rzjnd7rw5-ops/carbit-probe/main/dist/carbit-version.json";
@@ -3921,10 +3975,9 @@ public class MainActivity extends Activity implements Net.Log {
         };
     }
 
-    /** 8.40：先 NAS（家里最快、最稳），再 GitHub raw 与 gh-proxy 镜像兜底。 */
+    /** 热更新统一走 GitHub：raw 优先，gh-proxy 镜像兜底；NAS 仅作日志推送，不作更新源。 */
     private String[] updateSources() {
-        String[] cfg = nasCfg();
-        return new String[]{trimSlash(cfg[1]), trimSlash(cfg[0]), bust(GH_MANIFEST), bust(GH_MIRROR)};
+        return new String[]{ bust(GH_MANIFEST), bust(GH_MIRROR) };
     }
 
     /** 8.41：GitHub CDN 与镜像都会缓存清单，加时间戳强制回源，否则会拿到上一版。 */
@@ -5055,6 +5108,47 @@ public class MainActivity extends Activity implements Net.Log {
                     (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
             if (am != null) am.moveTaskToFront(getTaskId(), 0);
         } catch (Throwable ignored) { }
+    }
+
+    /** 自动识别本机已装车联组件，逐级兜底拉起；过程逐口写日志。 */
+    private void autoLaunchVendors() {
+        line("");
+        line("=== 自动识别本机车联组件 ===");
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final java.util.List<VendorBootstrap.Vendor> list;
+                try {
+                    list = VendorBootstrap.scan(MainActivity.this);
+                } catch (final Throwable t) {
+                    ui.post(new Runnable() { @Override public void run() {
+                        line("扫描失败：" + t.getClass().getSimpleName() + ": " + t.getMessage());
+                    } });
+                    return;
+                }
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        int ok = 0;
+                        for (VendorBootstrap.Vendor v : list) {
+                            line("");
+                            line("· " + v.label + "（" + v.hostPkg + "）"
+                                    + (v.installed ? " 已装 v" + v.versionName : " 未安装")
+                                    + (v.pluginPkg.isEmpty() ? ""
+                                        : (v.pluginInstalled ? "，插件在" : "，插件缺")));
+                            for (String t : v.trace) line("    " + t);
+                            VendorBootstrap.Code code = VendorBootstrap.guide(MainActivity.this, v);
+                            line("  → " + code + "：" + VendorBootstrap.explain(code)
+                                    + (v.detail == null || v.detail.isEmpty() ? "" : "（" + v.detail + "）"));
+                            for (String t : v.trace) line("    " + t);
+                            if (code == VendorBootstrap.Code.OK) ok++;
+                        }
+                        line("");
+                        line("=== 识别拉起结束：成功 " + ok + " / " + list.size() + " 家 ===");
+                        setRun(ok > 0 ? "✓ 已拉起 " + ok + " 家" : "× 没有可拉起的车联组件",
+                                ok > 0 ? C_OK : C_BAD);
+                    }
+                });
+            }
+        }, "vendor-auto").start();
     }
 
     private void doFakeHu() {
