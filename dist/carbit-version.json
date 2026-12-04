@@ -1,9 +1,9 @@
 {
-  "versionCode": 327,
-  "versionName": "8.189",
+  "versionCode": 328,
+  "versionName": "8.190",
   "size": 582535,
-  "sha256": "c8eaf214f732078295f3e65489838786c3d1f6aa5bea48e7c2050f17e2096c86",
+  "sha256": "be4610ee29f303c8b1d1d9e0c540ba97baa615a2523ce0c9edbe84075482f548",
   "url": "CarbitProbe.apk",
-  "note": "8.189：只改日志——源码率改为收到 CarWith 帧时就地按 5 秒打点，不依赖仪表在拉帧；假车机/只开预览也能看到 [码率] 源端 xxxkbps（分辨率/实测fps/均帧/bit每像素）。播流、转码、自动挡逻辑一行未动",
+  "note": "8.190：只改日志——8.189 的源码率打点在没起 Rig（只跑假车机/预览）时 slog 为空、整段日志被丢掉；现在给 Rig 加外壳日志兜底出口，假车机也能打 [码率] 源端",
   "date": "2026-12-04"
 }
