@@ -1,9 +1,9 @@
 {
-  "versionCode": 325,
-  "versionName": "8.187",
+  "versionCode": 326,
+  "versionName": "8.188",
   "size": 582535,
-  "sha256": "aaff18fc5eaab3cd3ff1ef8dc5faf2bd197636cc56b43c4aa3eeaa06e6d9c687",
+  "sha256": "0bb2549e997254546bd9071b4929080f680df45cd8e097e2e1fe4f421afa7bcc",
   "url": "CarbitProbe.apk",
-  "note": "8.187：修预览黑屏——只跑「假车机」不投屏时 rig 为空，预览拿不到 SPS/PPS；现在每帧自己缓存参数集和最近的 IDR，中途/切回来再开预览也能立刻出画",
+  "note": "8.188：只改日志——码率改为按 CarWith 源端字节单独量（不含重复帧/空灌/补 SPS），每 5 秒打一行「源端 kbps / 分辨率 / 实测fps / 均帧字节 / bit每像素」并和「推给仪表 kbps」并列；推流、转码、自动挡逻辑一行未动",
   "date": "2026-12-04"
 }
