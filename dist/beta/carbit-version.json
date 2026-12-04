@@ -1,9 +1,9 @@
 {
-  "versionCode": 324,
-  "versionName": "8.186",
+  "versionCode": 325,
+  "versionName": "8.187",
   "size": 582535,
-  "sha256": "60c88f27df22fd90966443e8ab533a18579afa8d9025455a5605c906242a1c46",
+  "sha256": "aaff18fc5eaab3cd3ff1ef8dc5faf2bd197636cc56b43c4aa3eeaa06e6d9c687",
   "url": "CarbitProbe.apk",
-  "note": "8.186：音频改成单通道——导航播报重采样后并进音乐同一条 44.1k 轨混音（导航时音乐压低到 35%），不再开第二条 AudioTrack 抢蓝牙；顺带修首播那串咔（建轨过程中不再重建第二条轨、写失败/未初始化不再 play）",
+  "note": "8.187：修预览黑屏——只跑「假车机」不投屏时 rig 为空，预览拿不到 SPS/PPS；现在每帧自己缓存参数集和最近的 IDR，中途/切回来再开预览也能立刻出画",
   "date": "2026-12-04"
 }
