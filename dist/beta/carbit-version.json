@@ -1,9 +1,9 @@
 {
-  "versionCode": 320,
-  "versionName": "8.182",
+  "versionCode": 321,
+  "versionName": "8.183",
   "size": 578439,
-  "sha256": "af7787b216c9342925eb061d304e190e292e0f584913370f6e7656b11f399be6",
+  "sha256": "6ca07d40058042ca40e432696da431682c6a787da4e6dfc2fde5ae471175201e",
   "url": "CarbitProbe.apk",
-  "note": "8.182：编码器停摆判据改按帧率(<1fps)、起流4秒不足2帧先重建(最多2次)后回退透传；不再指定KEY_LEVEL；帧率未测过按16、实测-4下限12上限24",
+  "note": "8.183：取流看门狗加闸（同时只允许一个 + 自己 INIT 引起回声 1.5s 内不起新线程），本场重试上限 2 次；修 DS900X 上 6 秒 520 次 INIT+START 的自激",
   "date": "2026-12-04"
 }
