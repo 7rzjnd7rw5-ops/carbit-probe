@@ -1,9 +1,9 @@
 {
-  "versionCode": 322,
-  "versionName": "8.184",
-  "size": 578439,
-  "sha256": "f6755523cf7ed3ded0ddd20e55e2e0505a4af74c9dc77cb307978864c97fa017",
+  "versionCode": 323,
+  "versionName": "8.185",
+  "size": 582535,
+  "sha256": "1d8abd22425aa1d46c48ded2ef361bbca8d0da0d03a344c0814c12da0775e1f7",
   "url": "CarbitProbe.apk",
-  "note": "8.184：250GT Pro 档编码帧率单独回到 24fps（8.164 的 800x480@28/level512 曾一次编出 84 帧、1147kbps；8.181@10、8.182@16 都在起流阶段停摆）；其它车型不变",
+  "note": "8.185：手动「开始投屏」加前置网络闸门——本机不在 192.168.0.x/192.168.13.x 就弹窗（去连 Wi-Fi / 仍然继续 / 取消），不再闷头跑四场空转；自动重连不受影响",
   "date": "2026-12-04"
 }
