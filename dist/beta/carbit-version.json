@@ -1,1 +1,9 @@
-{"versionCode":319,"versionName":"8.181","size":578439,"sha256":"b23d772b9eb9d30eb18642722e3918a10f8e056f20db9933723b966d38b5962a","url":"CarbitProbe.apk"}
+{
+  "versionCode": 320,
+  "versionName": "8.182",
+  "size": 578439,
+  "sha256": "af7787b216c9342925eb061d304e190e292e0f584913370f6e7656b11f399be6",
+  "url": "CarbitProbe.apk",
+  "note": "8.182：编码器停摆判据改按帧率(<1fps)、起流4秒不足2帧先重建(最多2次)后回退透传；不再指定KEY_LEVEL；帧率未测过按16、实测-4下限12上限24",
+  "date": "2026-12-04"
+}
