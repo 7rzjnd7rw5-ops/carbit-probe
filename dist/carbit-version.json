@@ -1,9 +1,9 @@
 {
-  "versionCode": 321,
-  "versionName": "8.183",
+  "versionCode": 322,
+  "versionName": "8.184",
   "size": 578439,
-  "sha256": "6ca07d40058042ca40e432696da431682c6a787da4e6dfc2fde5ae471175201e",
+  "sha256": "f6755523cf7ed3ded0ddd20e55e2e0505a4af74c9dc77cb307978864c97fa017",
   "url": "CarbitProbe.apk",
-  "note": "8.183：取流看门狗加闸（同时只允许一个 + 自己 INIT 引起回声 1.5s 内不起新线程），本场重试上限 2 次；修 DS900X 上 6 秒 520 次 INIT+START 的自激",
+  "note": "8.184：250GT Pro 档编码帧率单独回到 24fps（8.164 的 800x480@28/level512 曾一次编出 84 帧、1147kbps；8.181@10、8.182@16 都在起流阶段停摆）；其它车型不变",
   "date": "2026-12-04"
 }
