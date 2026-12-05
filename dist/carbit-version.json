@@ -1,9 +1,1 @@
-{
-  "versionCode": 349,
-  "versionName": "8.211",
-  "size": 590727,
-  "sha256": "eb23703c219ec7f24ebd1e5c5dd95d7226798a84b1567a07e4c23cb5da896b86",
-  "url": "CarbitProbe.apk",
-  "note": "8.211（vc349）：仪表停拉后不再 2.5 秒就掐会话，先空等 10 秒看它自愈；10 秒不回才半重连，16 秒再不回才全量重连",
-  "date": "2026-12-05"
-}
+{"versionCode":350,"versionName":"8.212","size":590727,"sha256":"ed660781df726dcc9c1ff3621175509c2bdf8e79f71ba4747ec132a582bc63e4","url":"CarbitProbe.apk"}
